@@ -44,7 +44,7 @@ def test_bytes_no_utf8_en_ultima_linea(tmp_path):
     with open(ruta, "ab") as f:
         f.write(b"\xff\xfe\x80\n")
     antes = _estado(ruta)
-    with pytest.raises(ValueError, match="log de auditoría corrupto en .*: ejecuta verificar-auditoria"):
+    with pytest.raises(ValueError, match="log de auditoria corrupto en .*: ejecuta verificar-auditoria"):
         log.registrar({"regla": "R3"})
     assert _estado(ruta) == antes
 
@@ -67,7 +67,7 @@ def test_inexistente_y_fallo_fsync_deja_fichero_integro(tmp_path, monkeypatch):
     monkeypatch.setattr(auditlog.os, "fsync", falla)
     with pytest.raises(OSError):
         auditlog.LogAuditoria(str(ruta)).registrar({"regla": "R"})
-    # la línea ya se escribió y se hizo flush antes del fsync: queda una entrada válida, no un fichero vacío
+    # la linea ya se escribio y se hizo flush antes del fsync: queda una entrada valida, no un fichero vacio
     assert len(ruta.read_bytes().splitlines()) == 1
     assert stat.S_IMODE(os.stat(ruta).st_mode) == 0o600
     assert auditlog.verificar(str(ruta)) == (True, None, None)

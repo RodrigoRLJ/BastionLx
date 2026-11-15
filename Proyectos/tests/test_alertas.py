@@ -2,7 +2,7 @@ import json
 import logging
 import sqlite3
 
-from bastionlx import cli
+from bastionlx import cli, rutas
 from bastionlx.alertas import auditlog
 from bastionlx.alertas.base import seleccionar
 from bastionlx.alertas.syslog import NotificadorSyslog
@@ -114,7 +114,7 @@ def test_linea_insertada(tmp_path):
 def test_json_invalido(tmp_path):
     ruta = _log(tmp_path, 1)
     open(ruta, "a").write("basura\n")
-    assert auditlog.verificar(ruta) == (False, 2, "JSON inválido")
+    assert auditlog.verificar(ruta) == (False, 2, "JSON invalido")
 
 
 def test_ancla_se_emite_tras_cada_escritura(tmp_path):
@@ -137,10 +137,11 @@ def test_reanuda_cadena_en_nueva_instancia(tmp_path):
     assert auditlog.verificar(ruta)[0]
 
 
-def test_cli_verificar_auditoria(tmp_path, capsys):
+def test_cli_verificar_auditoria(tmp_path, monkeypatch, capsys):
     ruta = _log(tmp_path)
-    assert cli.main(["verificar-auditoria", "--log", ruta]) == 0
+    monkeypatch.setattr(rutas, "LOG", ruta)
+    assert cli.main(["verificar-auditoria"]) == 0
     lineas = open(ruta).read().splitlines()
     open(ruta, "w").write(lineas[0] + "\n" + lineas[2] + "\n")
-    assert cli.main(["verificar-auditoria", "--log", ruta]) == 5
-    assert "línea 2" in capsys.readouterr().err
+    assert cli.main(["verificar-auditoria"]) == 5
+    assert "linea 2" in capsys.readouterr().err

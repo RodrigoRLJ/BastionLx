@@ -1,0 +1,31 @@
+# Prevencion complementaria (plan 2.7): montar los directorios de escritura libre con noexec,nosuid,nodev
+# para que un atacante no pueda ejecutar binarios dejados en ellos. No sustituye a la cuarentena.
+# NO se instala solo: anade las lineas a /etc/fstab a mano (copia antes: cp /etc/fstab /etc/fstab.antes).
+#
+# Hazlo DESPUES de instalar bastionlx y de la prueba PRUEBA-E2E.md (esa prueba ejecuta un binario en
+# /tmp). Con noexec, algunos instaladores y scripts de apt que ejecutan cosas desde /tmp pueden fallar.
+#
+tmpfs  /tmp      tmpfs  defaults,noexec,nosuid,nodev,size=512m,mode=1777  0  0
+tmpfs  /var/tmp  tmpfs  defaults,noexec,nosuid,nodev,size=256m,mode=1777  0  0
+tmpfs  /dev/shm  tmpfs  defaults,noexec,nosuid,nodev                      0  0
+#
+# Aviso: /var/tmp en tmpfs pierde su contenido al reiniciar. Si no quieres eso, usa una particion aparte.
+# Si /tmp ya es un montaje de systemd (tmp.mount), ajusta sus opciones en lugar de duplicar la linea.
+#
+# Como probarlo sin reiniciar (como admin, con sudo):
+#   findmnt /tmp /var/tmp /dev/shm                          # ver que son puntos de montaje
+#   sudo mount -o remount,noexec,nosuid,nodev /tmp
+#   sudo mount -o remount,noexec,nosuid,nodev /dev/shm
+#   sudo mount -o remount,noexec,nosuid,nodev /var/tmp
+#   cp /bin/true /tmp/prueba-noexec && /tmp/prueba-noexec   # debe dar: Permission denied
+#   rm -f /tmp/prueba-noexec
+# Si /var/tmp no es un punto de montaje propio, el remount falla: primero haz un bind mount:
+#   sudo mount --bind /var/tmp /var/tmp && sudo mount -o remount,bind,noexec,nosuid,nodev /var/tmp
+# Para deshacerlo sin reiniciar:  sudo mount -o remount,exec,suid,dev /tmp   (y lo mismo en los demas)
+# Despues de editar fstab:  sudo systemctl daemon-reload  y  sudo mount -a
+# Reversion definitiva: quitar las lineas de /etc/fstab (o restaurar /etc/fstab.antes) y reiniciar.
+#
+# Limite de disco: el buzon, la base y el log comparten /var (plan 2.2 y 2.4). Para que un usuario local
+# no pueda llenarlo, usa un sistema de ficheros aparte para /var/spool/bastionlx, por ejemplo:
+#   UUID=CAMBIAR  /var/spool/bastionlx  ext4  defaults,nosuid,nodev,noexec  0  2
+# (pendientes, trabajo y cuarentena deben quedar en el mismo sistema de ficheros: se usa rename).

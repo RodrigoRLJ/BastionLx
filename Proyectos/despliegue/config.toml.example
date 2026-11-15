@@ -1,0 +1,22 @@
+# Se instala como /etc/bastionlx/config.toml (root:root, modo 644) solo si no existe.
+# Sin secretos: los datos del correo van en /etc/bastionlx/env (ver env.example).
+
+[bastionlx]
+# Grupo del sistema cuyos miembros son los admins de bastionlx. Ya tienen sudo por su grupo.
+grupo_admin = "bastionlx"
+# Minutos en "ejecutando" antes de pasar a "incierta" (minimo 3).
+plazo_incierta_minutos = 10
+
+[alertas]
+# Alertas por correo (necesita /etc/bastionlx/env y lanzar con bastionlx-env).
+email = true
+# Alertas por syslog.
+syslog = true
+
+[cuarentena]
+# Contencion REACTIVA de procesos (tras scan): suspende con SIGSTOP los procesos con PROC-EXE-TMP o
+# PROC-EXE-BORRADO (este ultimo solo si la ruta borrada no esta bajo /usr, /lib, /lib64, /bin, /sbin, /opt
+# ni /snap). El admin decide con "liberar ID" o "terminar ID". Desactivada por defecto.
+activa = false
+# Maximo de procesos suspendidos por scan (minimo 1); el resto solo se avisa de forma agregada.
+tope_por_scan = 5

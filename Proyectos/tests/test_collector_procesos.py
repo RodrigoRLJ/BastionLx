@@ -24,8 +24,9 @@ def test_marcas():
     por_pid = {p["pid"]: p for p in r["procesos"]}
     assert [p["pid"] for p in r["procesos"]] == [1, 2, 3, 4, 5, 6, 7, 8]
     assert por_pid[3] == {
-        "pid": 3, "nombre": "x", "usuario": "ana", "exe": "/tmp/miner",
+        "pid": 3, "ppid": None, "nombre": "x", "usuario": "ana", "exe": "/tmp/miner",
         "cmdline": ["/tmp/miner", "-o", "pool"], "exe_en_tmp": True, "exe_borrado": False,
+        "create_time": None,
     }
     assert not por_pid[1]["exe_en_tmp"] and not por_pid[1]["exe_borrado"]
     assert por_pid[2]["exe_en_tmp"] and por_pid[4]["exe_en_tmp"]

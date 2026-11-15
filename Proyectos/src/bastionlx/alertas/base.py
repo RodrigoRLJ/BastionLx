@@ -1,4 +1,4 @@
-"""Interfaz de notificadores y selección de hallazgos a notificar."""
+"""Interfaz de notificadores y seleccion de hallazgos a notificar."""
 
 SEVERIDADES_ALERTA = frozenset({"sospechoso", "critico"})
 
@@ -16,7 +16,7 @@ class Notificador:
 
 
 def seleccionar(hallazgos: list[dict], vistos: set[str]) -> list[dict]:
-    """Críticos siempre; sospechosos solo si su huella no está en vistos; normales nunca."""
+    """Criticos siempre; sospechosos solo si su huella no esta en vistos; normales nunca."""
     return [
         h for h in hallazgos
         if h["severidad"] == "critico"

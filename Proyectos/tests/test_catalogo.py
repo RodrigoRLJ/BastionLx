@@ -47,11 +47,11 @@ def _err(env, argv, texto=None):
 # --- operaciones permitidas ---------------------------------------------------------------------
 
 def test_alta_usuario(env):
-    r = validar([USERADD, "-m", "-s", "/bin/bash", "-G", "devs,contabilidad", "-c", "Pepe Pérez", "pepe"], env)
+    r = validar([USERADD, "-m", "-s", "/bin/bash", "-G", "devs,contabilidad", "-c", "Pepe P\N{LATIN SMALL LETTER E WITH ACUTE}rez", "pepe"], env)
     assert r["operacion"] == "alta_usuario" and r["objetivo"] == "pepe"
     assert r["grupos"] == ["devs", "contabilidad"] and r["severidad"] == "sospechoso"
     assert r["argv_normalizado"] == [USERADD, "-m", "-s", "/bin/bash", "-G", "devs,contabilidad",
-                                     "-c", "Pepe Pérez", "--", "pepe"]
+                                     "-c", "Pepe P\N{LATIN SMALL LETTER E WITH ACUTE}rez", "--", "pepe"]
     assert json.loads(json.dumps(r)) == r
 
 
@@ -154,9 +154,9 @@ def test_rechaza_root(env, argv):
     _err(env, argv)
 
 
-@pytest.mark.parametrize("nombre", ["Juan", "1abc", "a" * 33, "a b", "a;b", "", "juan$", "ñu", "a.b"])
+@pytest.mark.parametrize("nombre", ["Juan", "1abc", "a" * 33, "a b", "a;b", "", "juan$", "\N{LATIN SMALL LETTER N WITH TILDE}u", "a.b"])
 def test_rechaza_nombres_invalidos(env, nombre):
-    _err(env, [USERADD, nombre], "no válido")
+    _err(env, [USERADD, nombre], "no valido")
     _err(env, [USERDEL, nombre])
     _err(env, [USERMOD, "-L", nombre])
     _err(env, [USERADD, "-G", nombre, "pepe"])
@@ -176,7 +176,7 @@ def test_rechaza_grupos_inexistentes(env):
 def test_rechaza_usuario_inexistente_y_alta_de_existente(env):
     _err(env, [USERMOD, "-L", "fantasma"], "no existe")
     _err(env, [USERADD, "juan"], "ya existe")
-    _err(env, [USERADD, "devs"], "ya existe")  # el grupo privado chocaría
+    _err(env, [USERADD, "devs"], "ya existe")  # el grupo privado chocaria
 
 
 @pytest.mark.parametrize("argv", [

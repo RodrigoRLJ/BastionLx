@@ -1,0 +1,40 @@
+#!/bin/sh
+# Envoltorio de bastionlx para el correo de alertas bajo sudo (se instala en /opt/bastionlx/bin/bastionlx-env,
+# root:root 755). Carga el fichero de entorno /etc/bastionlx/env (root:root 600) y lanza bastionlx con
+# esas variables: no hace falta SETENV ni env_keep en sudoers. Uso del admin:
+#
+#     sudo /opt/bastionlx/bin/bastionlx-env scan
+#
+# No imprime nunca el contenido del fichero de entorno.
+set -eu
+
+ENTORNO=/etc/bastionlx/env
+PROGRAMA=/opt/bastionlx/bin/bastionlx
+
+if [ "$(id -u)" -ne 0 ]; then
+    echo "bastionlx-env: error: debe ejecutarse como root (sudo $0 ...)" >&2
+    exit 1
+fi
+
+if [ -L "$ENTORNO" ] || [ ! -f "$ENTORNO" ]; then
+    echo "bastionlx-env: error: $ENTORNO no existe o no es un fichero regular" >&2
+    exit 1
+fi
+
+# propietario, grupo y modo: solo root puede leer o cambiar el fichero (contiene la clave SMTP)
+if [ "$(stat -c '%u:%g %a' "$ENTORNO")" != "0:0 600" ]; then
+    echo "bastionlx-env: error: $ENTORNO debe ser root:root con modo 600 (corrigelo con chown root:root y chmod 600)" >&2
+    exit 1
+fi
+
+# comprobacion previa en un subproceso y sin salida: un error de sintaxis no debe volcar el contenido
+if ! ( . "$ENTORNO" ) >/dev/null 2>&1; then
+    echo "bastionlx-env: error: $ENTORNO tiene errores de sintaxis (no se muestra su contenido)" >&2
+    exit 1
+fi
+
+set -a
+. "$ENTORNO"
+set +a
+
+exec "$PROGRAMA" "$@"

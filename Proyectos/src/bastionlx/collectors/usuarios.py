@@ -29,9 +29,9 @@ def _usuarios(ruta: str, errores: list[str]) -> list[dict]:
     for linea in _leer_lineas(ruta, errores):
         c = linea.split(":")
         if len(c) != 7:
-            errores.append(f"{ruta}: línea mal formada ignorada")
+            errores.append(f"{ruta}: linea mal formada ignorada")
             continue
-        # c[1] (campo de contraseña) se descarta a propósito
+        # c[1] (campo de contrasena) se descarta a proposito
         resultado.append({
             "nombre": c[0],
             "uid": _entero(c[2]),
@@ -48,7 +48,7 @@ def _grupos(ruta: str, errores: list[str]) -> list[dict]:
     for linea in _leer_lineas(ruta, errores):
         c = linea.split(":")
         if len(c) != 4:
-            errores.append(f"{ruta}: línea mal formada ignorada")
+            errores.append(f"{ruta}: linea mal formada ignorada")
             continue
         resultado.append({
             "nombre": c[0],

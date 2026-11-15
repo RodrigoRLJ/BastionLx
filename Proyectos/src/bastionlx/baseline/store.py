@@ -1,4 +1,4 @@
-"""Almacén SQLite de baselines y escaneos."""
+"""Almacen SQLite de baselines y escaneos."""
 import json
 import sqlite3
 from datetime import datetime, timezone
@@ -36,7 +36,7 @@ def abrir(ruta: str) -> sqlite3.Connection:
     con.executescript(ESQUEMA)
     con.executescript(ESQUEMA_SOLICITUDES)  # solo crea la tabla; abrir no escribe ni cambia estados
     columnas = [f[1] for f in con.execute("PRAGMA table_info(hallazgos)")]
-    if "huella" not in columnas:  # bases creadas antes de añadir la huella
+    if "huella" not in columnas:  # bases creadas antes de anadir la huella
         con.execute("ALTER TABLE hallazgos ADD COLUMN huella TEXT NOT NULL DEFAULT ''")
         con.commit()
     return con
@@ -78,7 +78,7 @@ def huellas_vistas(con: sqlite3.Connection) -> set[str]:
 
 
 def registrar_vistas(con: sqlite3.Connection, huellas: list[str]) -> None:
-    """Marca como notificadas; si ya existían solo actualiza ultima_vez."""
+    """Marca como notificadas; si ya existian solo actualiza ultima_vez."""
     ahora = datetime.now(timezone.utc).isoformat()
     con.executemany(
         "INSERT INTO alertas_vistas (huella, primera_vez, ultima_vez) VALUES (?, ?, ?) "

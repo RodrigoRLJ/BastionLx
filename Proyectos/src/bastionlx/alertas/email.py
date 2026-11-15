@@ -1,4 +1,4 @@
-"""Notificador por correo (smtplib). Toda la configuración sensible llega por variables de entorno."""
+"""Notificador por correo (smtplib). Toda la configuracion sensible llega por variables de entorno."""
 import os
 import re
 import smtplib
@@ -16,11 +16,11 @@ OBLIGATORIAS = (
     "BASTIONLX_MAIL_DE", "BASTIONLX_MAIL_PARA",
 )
 ORDEN = {"critico": 0, "sospechoso": 1}
-# parte local sin espacios ni @, un solo @, dominio con al menos un punto y etiquetas no vacías
+# parte local sin espacios ni @, un solo @, dominio con al menos un punto y etiquetas no vacias
 _DIRECCION = re.compile(r"[^@\s]+@[^@\s.]+(\.[^@\s.]+)+")
 MENSAJE_CREDENCIALES = (
-    "credenciales SMTP rechazadas; para Gmail se necesita una contraseña de aplicación "
-    "de 16 caracteres sin espacios (no la contraseña normal)"
+    "credenciales SMTP rechazadas; para Gmail se necesita una contrasena de aplicacion "
+    "de 16 caracteres sin espacios (no la contrasena normal)"
 )
 
 
@@ -29,7 +29,7 @@ class ErrorNotificador(Exception):
 
 
 def _una_linea(texto) -> str:
-    """Sin saltos de línea: evita la inyección de cabeceras."""
+    """Sin saltos de linea: evita la inyeccion de cabeceras."""
     return " ".join(str(texto).split())
 
 
@@ -46,7 +46,7 @@ class NotificadorEmail(Notificador):
         self._fabrica = fabrica_smtp or _fabrica_por_defecto
 
     def faltantes(self) -> list[str]:
-        """Nombres (nunca valores) de las variables obligatorias sin definir o vacías."""
+        """Nombres (nunca valores) de las variables obligatorias sin definir o vacias."""
         return [n for n in OBLIGATORIAS if not self._env.get(n, "").strip()]
 
     @property
@@ -62,14 +62,14 @@ class NotificadorEmail(Notificador):
         candidatas += [("BASTIONLX_MAIL_PARA", d) for d in self._destinatarios()]
         for nombre, direccion in candidatas:
             if not _DIRECCION.fullmatch(direccion):
-                raise ErrorNotificador(f"{nombre} contiene una dirección no válida: {direccion!r}")
+                raise ErrorNotificador(f"{nombre} contiene una direccion no valida: {direccion!r}")
         if not self._destinatarios():
-            raise ErrorNotificador("BASTIONLX_MAIL_PARA no contiene ningún destinatario")
+            raise ErrorNotificador("BASTIONLX_MAIL_PARA no contiene ningun destinatario")
 
     def _puerto(self) -> int:
         texto = self._env.get("BASTIONLX_SMTP_PORT", "").strip() or str(PUERTO_POR_DEFECTO)
         if not texto.isdigit():
-            raise ErrorNotificador("BASTIONLX_SMTP_PORT no es un número")
+            raise ErrorNotificador("BASTIONLX_SMTP_PORT no es un numero")
         return int(texto)
 
     def _redactar(self, texto: str) -> str:
@@ -81,7 +81,7 @@ class NotificadorEmail(Notificador):
         primero = ordenados[0]
         asunto = f"[bastionlx] {primero['severidad'].upper()}: {primero['regla']}"
         if len(ordenados) > 1:
-            asunto += f" (+{len(ordenados) - 1} más)"
+            asunto += f" (+{len(ordenados) - 1} mas)"
         msg = EmailMessage()
         msg["Subject"] = _una_linea(asunto)
         msg["From"] = self._env["BASTIONLX_MAIL_DE"].strip()
@@ -95,7 +95,7 @@ class NotificadorEmail(Notificador):
         self.enviar_lote([hallazgo])
 
     def enviar_lote(self, hallazgos: list[dict]) -> None:
-        """Un solo correo con todos los hallazgos, críticos primero."""
+        """Un solo correo con todos los hallazgos, criticos primero."""
         if not hallazgos:
             return
         faltan = self.faltantes()
@@ -106,7 +106,7 @@ class NotificadorEmail(Notificador):
         except ErrorNotificador:
             raise
         except Exception as e:  # smtplib, ssl, socket...: se reescribe sin secretos ni cadena de excepciones
-            raise ErrorNotificador(self._redactar(f"envío de correo fallido: {type(e).__name__}: {_una_linea(e)}")) from None
+            raise ErrorNotificador(self._redactar(f"envio de correo fallido: {type(e).__name__}: {_una_linea(e)}")) from None
 
     def _enviar(self, hallazgos: list[dict]) -> None:
         env = self._env
@@ -118,7 +118,7 @@ class NotificadorEmail(Notificador):
         try:
             smtp.ehlo()
             if inseguro:
-                print("Aviso: BASTIONLX_SMTP_INSEGURO=1: el correo se envía SIN cifrar", file=sys.stderr)
+                print("Aviso: BASTIONLX_SMTP_INSEGURO=1: el correo se envia SIN cifrar", file=sys.stderr)
             else:
                 if not smtp.has_extn("starttls"):
                     raise ErrorNotificador(

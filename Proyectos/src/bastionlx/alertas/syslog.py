@@ -29,9 +29,9 @@ class NotificadorSyslog(Notificador):
             nivel,
             "severidad=%s regla=%s huella=%s detalle=%s",
             hallazgo["severidad"], hallazgo["regla"], hallazgo["huella"],
-            " ".join(str(hallazgo["detalle"]).split()),  # una sola línea
+            " ".join(str(hallazgo["detalle"]).split()),  # una sola linea
         )
 
     def anclar(self, hash_ultimo: str) -> None:
-        """Ancla externa: publica el hash de la última entrada del log de auditoría."""
+        """Ancla externa: publica el hash de la ultima entrada del log de auditoria."""
         self._logger.info("auditoria ancla hash=%s", hash_ultimo)

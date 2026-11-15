@@ -1,4 +1,4 @@
-"""Creación de ficheros privados sin depender del umask."""
+"""Creacion de ficheros privados sin depender del umask."""
 import os
 
 

@@ -1,0 +1,9 @@
+#!python -I
+# Entrypoint instalado de bastionlx (plan Fase 3, 2.1). Al instalar, pip sustituye "#!python" por la
+# ruta del Python del venv y conserva "-I" (modo aislado: ignora PYTHONPATH y demas PYTHON*, el
+# directorio del script y los paquetes del usuario). Defensa en profundidad bajo sudo.
+import sys
+
+from bastionlx.cli import main
+
+sys.exit(main())

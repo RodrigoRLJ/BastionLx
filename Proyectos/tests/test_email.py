@@ -66,7 +66,7 @@ def test_un_solo_correo_agrupado_criticos_primero():
     assert destinatarios == ["a@ejemplo.org", "b@ejemplo.org"]
     cuerpo = msg.get_content()
     assert cuerpo.index("CRIT-1") < cuerpo.index("SOSP-1") < cuerpo.index("SOSP-2")
-    assert msg["Subject"] == "[bastionlx] CRITICO: CRIT-1 (+2 más)"
+    assert msg["Subject"] == "[bastionlx] CRITICO: CRIT-1 (+2 mas)"
     assert smtp.eventos == ["ehlo", "starttls", "ehlo", "login", "send", "quit"]
 
 
@@ -165,6 +165,6 @@ def test_credenciales_rechazadas_mensaje_para_gmail_sin_clave(excepcion):
         n.enviar_lote([_h("critico")])
     texto = str(e.value)
     assert "credenciales SMTP rechazadas" in texto and "Gmail" in texto
-    assert "contraseña de aplicación de 16 caracteres sin espacios" in texto
+    assert "contrasena de aplicacion de 16 caracteres sin espacios" in texto
     assert CLAVE not in texto and CLAVE not in repr(e.value) and e.value.__cause__ is None
     assert smtp.eventos == ["ehlo", "starttls", "ehlo", "login", "quit"]

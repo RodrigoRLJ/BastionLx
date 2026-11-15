@@ -11,7 +11,7 @@ _DIRECTIVAS = ("Defaults", "User_Alias", "Runas_Alias", "Host_Alias", "Cmnd_Alia
 
 
 def _logicas(texto: str) -> list[str]:
-    """Une las líneas continuadas con '\\' y descarta vacías y comentarios."""
+    """Une las lineas continuadas con '\\' y descarta vacias y comentarios."""
     resultado, acum = [], ""
     for linea in texto.splitlines():
         if linea.endswith("\\"):
@@ -59,3 +59,23 @@ def recolectar(ruta_sudoers: str = SUDOERS, ruta_dir: str = SUDOERS_D) -> dict:
     for fichero in _ficheros_d(ruta_dir, errores):
         reglas += _leer_reglas(fichero, errores)
     return {"reglas": reglas, "errores": errores}
+
+
+# %grupo, %:grupo (grupo no Unix) y %#gid; el nombre se valida despues como cualquier otro
+_GRUPO_CITADO = re.compile(r"%:?(#\d+|[A-Za-z0-9_][A-Za-z0-9_.-]*)")
+
+
+def grupos_citados(reglas: list[dict]) -> set[str]:
+    """Grupos citados como %grupo en la parte de usuarios de las reglas y en los User_Alias.
+    Los %#gid se devuelven como '#gid'. Las demas directivas (Defaults, Runas_Alias...) no dan privilegios."""
+    citados = set()
+    for r in reglas:
+        texto = r["regla"]
+        if texto.startswith("User_Alias"):
+            parte = texto.partition("=")[2]
+        elif r["directiva"]:
+            continue
+        else:
+            parte = texto.partition("=")[0]  # lista de usuarios y de hosts, antes del primer '='
+        citados.update(_GRUPO_CITADO.findall(parte))
+    return citados

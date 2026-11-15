@@ -5,15 +5,17 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "bastionlx"
 version = "0.1.0"
-description = "Herramienta forense rutinaria y bastionado activo para sistemas Linux críticos"
+description = "Herramienta forense rutinaria y bastionado activo para sistemas Linux criticos"
 requires-python = ">=3.12"
 dependencies = ["psutil>=5.9"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 
-[project.scripts]
-bastionlx = "bastionlx.cli:main"
+# Sin [project.scripts]: el lanzador que genera no admite opciones del interprete. El script propio
+# lleva "#!python -I" y pip lo reescribe con la ruta del Python del venv conservando -I.
+[tool.setuptools]
+script-files = ["scripts/bastionlx"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -4,11 +4,11 @@ from typing import Callable, Iterable
 import psutil
 
 DIRS_SOSPECHOSOS = ("/tmp/", "/dev/shm/", "/var/tmp/")
-_ATRIBUTOS = ["pid", "name", "username", "exe", "cmdline"]
+_ATRIBUTOS = ["pid", "ppid", "name", "username", "exe", "cmdline", "create_time"]
 
 
 def _fuente_psutil() -> Iterable[dict]:
-    """Devuelve dicts con pid, name, username, exe, cmdline por proceso."""
+    """Devuelve dicts con pid, ppid, name, username, exe, cmdline, create_time por proceso."""
     for p in psutil.process_iter():
         try:
             yield p.as_dict(attrs=_ATRIBUTOS, ad_value=None)
@@ -33,12 +33,14 @@ def recolectar(fuente: Callable[[], Iterable[dict]] = _fuente_psutil) -> dict:
             en_tmp, borrado = _marcas(exe)
             procesos.append({
                 "pid": p.get("pid"),
+                "ppid": p.get("ppid"),
                 "nombre": p.get("name"),
                 "usuario": p.get("username"),
                 "exe": exe,
                 "cmdline": list(p.get("cmdline") or []),
                 "exe_en_tmp": en_tmp,
                 "exe_borrado": borrado,
+                "create_time": p.get("create_time"),  # solo para la cuarentena: no entra en los hallazgos
             })
     except Exception as e:  # la fuente no debe romper el collector
         errores.append(f"procesos: {e}")

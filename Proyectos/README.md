@@ -4,6 +4,7 @@ Herramienta forense rutinaria y bastionado activo para sistemas Linux criticos. 
 ## Estado
 - Fase 1 (MVP forense de solo lectura) y Fase 2 (alertas por syslog y correo, log de auditoria con cadena de hashes): completas.
 - Fase 3 (bastionado activo, plan en `docs/plan-fase3-v4.md`): bloques 1 a 5 y 7 hechos (solicitudes, catalogo, buzon, zona de administracion, efectos esperados y `OP-SIN-APROBAR`, despliegue). Pendiente: bloque 6 (cuarentena de procesos con `liberar` y `terminar`).
+- Fase 4 (autenticacion propia con contrasena y TOTP, plan en `docs/plan-fase4-v2.md`): bloques 4.1 a 4.6 implementados. Ver la seccion "Fase 4" mas abajo.
 
 ## Instalacion y uso
 Modelo: todo corre como root. Los admins son los miembros del grupo del sistema `bastionlx` y usan `sudo`; el resto de empleados no tienen permisos y piden cambios por un buzon de ficheros. Rutas fijas: `/opt/bastionlx` (programa), `/etc/bastionlx/config.toml` y `/etc/bastionlx/env`, `/var/lib/bastionlx/` (base de datos y log), `/var/spool/bastionlx/` (buzon).
@@ -144,6 +145,52 @@ No se usan `--preserve-env`, `SETENV` ni `env_keep`. Las variables del correo vi
 
 ### Python aislado (`-I`)
 El ejecutable `bastionlx` es `scripts/bastionlx`, con la primera linea `#!python -I`. Al instalar, pip la reescribe con la ruta del Python del venv y conserva `-I` (modo aislado: ignora `PYTHONPATH` y demas variables `PYTHON*`, el directorio actual y del script y los paquetes del usuario), como defensa en profundidad. No se usa `[project.scripts]` porque el lanzador que genera no admite opciones del interprete. La instalacion en `/opt/bastionlx` (de root, no escribible por otros; nunca editable desde `~/Desktop`) la hace `despliegue/02-instalar.sh` con un venv nuevo y `pip install` sin `-e` desde una copia temporal, y comprueba con `head -1 /opt/bastionlx/bin/bastionlx` que lleva `-I`. Equivalente a mano: `/opt/bastionlx/bin/python -I -m bastionlx ...`.
+
+## Fase 4: autenticacion propia (contrasena y TOTP)
+Plan en `docs/plan-fase4-v2.md`. Un admin, ademas de ser miembro del grupo `bastionlx`, se autentica con la herramienta: contrasena de bastionlx (distinta de la del sistema) mas codigo TOTP de 6 digitos de su movil, presentados juntos en `login`. Si son correctos se abre una **sesion**: caduca a los 15 minutos de inactividad (cada comando autenticado la renueva) y a las 4 horas como maximo, y va ligada al usuario y a su terminal. Para la futura aplicacion grafica (Fase 5) existe el **modo token**: `login --token` lee contrasena y codigo de stdin e imprime un token una sola vez; despues se usa `--token-stdin`. Esta seccion completa lo dicho arriba sobre `sudo` y la sesion root directa; el resto no cambia.
+
+**Sin sesion no funciona ningun comando de administracion.** Lo unico que no exige sesion es `solicitar`, `estado`, `login` y la ayuda (`-h`, `--help`). Los `admin-*` solo se ejecutan desde root directo (no por `sudo`).
+
+### Politica de contrasena
+Solo ASCII imprimible sin espacios, de 12 a 128 caracteres, con al menos 2 mayusculas, 2 minusculas, 2 numeros y 2 caracteres especiales. Se aplica al dar de alta, resetear y cambiar. Sin cambio periodico obligatorio (NIST SP 800-63B): solo se cambia por perdida o sospecha de compromiso.
+
+### Bloqueo del login
+3 fallos seguidos dan un bloqueo de 5 minutos. Si tras esos 5 minutos vuelven 3 fallos seguidos, bloqueo de 1 hora, y cada bloqueo posterior tambien es de 1 hora. Un login correcto lo pone a cero. Durante el bloqueo no se evalua nada (`cuenta bloqueada hasta HH:MM UTC`). El mensaje de fallo es siempre `credenciales incorrectas`, sin decir cual factor fallo. Un codigo TOTP ya usado no vale otra vez.
+
+### Comandos nuevos
+| Comando | Quien | Que hace |
+|---|---|---|
+| `login [--token]` | admin | abre sesion con contrasena y codigo TOTP |
+| `logout [--todas]` | admin | cierra la sesion actual o todas las del usuario |
+| `sesion` | admin | muestra usuario, terminal o token y el tiempo que queda |
+| `cambiar-clave` | admin | cambia la contrasena y cierra todas sus sesiones; exige terminal |
+| `totp-reiniciar` | admin | genera un secreto TOTP nuevo y cierra todas sus sesiones; exige terminal |
+| `admin-alta USUARIO` | root directo | da de alta las credenciales de un admin (muestra el secreto TOTP una sola vez) |
+| `admin-reset USUARIO` | root directo | reinicia sus credenciales, cierra sus sesiones y pone a cero los bloqueos |
+| `admin-desbloquear USUARIO` | root directo | levanta un bloqueo de login |
+| `admin-estado [USUARIO]` | root directo | estado de las credenciales y del bloqueo; nunca muestra secretos |
+
+Por ahora solo `login`, `logout` y `sesion` admiten el modo token: `cambiar-clave` y `totp-reiniciar` exigen terminal (limite provisional hasta la aplicacion grafica de la Fase 5). Eventos de auditoria: `LOGIN-OK`, `LOGIN-FALLIDO`, `LOGIN-BLOQUEO`, `LOGOUT`, `SESION-EXPIRADA`, `SESION-RECHAZADA`, `CLAVE-CAMBIADA`, `TOTP-REINICIADO`, `ADMIN-ALTA`, `ADMIN-RESET`, `ADMIN-DESBLOQUEO`; nunca llevan contrasenas, codigos, secretos ni tokens.
+
+### Orden de despliegue seguro
+Con la herramienta nueva y sin credenciales dadas de alta, ningun comando de administracion funciona. Detalle y guiones en `despliegue/README.md`:
+1. Snapshot de la VM y consola de root directo abierta.
+2. `sudo ./despliegue/02-instalar.sh` (crea `/etc/bastionlx/auth`, root 0700, sin tocar lo existente).
+3. `admin-alta USUARIO` por cada admin, desde root directo y con el admin presente.
+4. Probar `login` y las operaciones.
+5. Solo entonces `sudo ./despliegue/03-instalar-sudoers.sh` (sudoers restringido a `bastionlx-env`, validado con `visudo -cf`; no se instala automaticamente en la reinstalacion) y, si se decide, quitar el `sudo` general a los admins.
+
+### Recuperacion
+Perdida de contrasena o del movil: `admin-reset USUARIO` desde root directo. Cuenta bloqueada: `admin-desbloquear USUARIO` desde root directo. Si todos los admins pierden las credenciales, `admin-reset` para cada uno.
+
+### Limites conocidos
+- **No hay `scan` automatico ni proceso privilegiado permanente**: los admins lanzan `scan` a mano y periodicamente.
+- Las credenciales viven en el mismo equipo que protegen y las lee root. Con el sudoers restringido los admins no son root y no pueden leerlas; con `sudo` general, un admin comprometido las lee y la autenticacion no le protege. Quien tenga root completo siempre puede saltarse cualquier control del propio equipo.
+- La sesion es una ventana: mientras dura, una terminal desatendida del admin puede ejecutar operaciones sin pedir nada.
+- Quien tenga `sudo` general puede aparentar root directo con `sudo su -`; por eso los admins no deben tener `sudo` general.
+- Quien controle la sesion de un admin puede bloquear su `login` con fallos repetidos (denegacion de servicio contra esa cuenta); queda auditado y alertado.
+- Perder el movil exige `admin-reset`. Una deriva de reloj de mas de 30 s entre el movil y el equipo hace fallar el codigo.
+- El secreto TOTP y la contrasena inicial solo se teclean o muestran con el admin presente y sin grabacion de pantalla.
 
 ## Desarrollo
     python -m venv .venv && .venv\Scripts\activate   # en Linux: source .venv/bin/activate

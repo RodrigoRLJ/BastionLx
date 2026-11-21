@@ -101,7 +101,9 @@ def test_instalar_reescribe_shebang_con_i():
 
 
 def test_no_se_crean_ficheros_de_sudoers():
-    assert not [p for p in DESP.iterdir() if "sudoers" in p.name.lower()]
+    # Fase 4 (plan 2.1): solo el ejemplo restringido y su guion de instalacion, que no forma parte de SHELL
+    permitidos = {"sudoers-bastionlx.example", "03-instalar-sudoers.sh"}
+    assert not [p for p in DESP.iterdir() if "sudoers" in p.name.lower() and p.name not in permitidos]
     for nombre in SHELL:
         assert not re.search(r">\s*/etc/sudoers", _codigo(nombre))
         assert "visudo" not in _codigo(nombre)

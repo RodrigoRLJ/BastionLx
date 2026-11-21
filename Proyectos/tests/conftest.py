@@ -2,6 +2,7 @@ import pytest
 
 from bastionlx import cli, rutas
 from bastionlx.bastionado import roles
+from bastionlx.bastionado.autenticador import Autenticador, Permiso
 
 ADMIN_UID = 1500
 
@@ -24,6 +25,30 @@ def entorno_admin(uid=0, euid=0, sudo_uid=ADMIN_UID, sudo_user="admin1", grupos_
 def _admin_simulado(monkeypatch):
     """La zona de administracion del CLI ve un admin simulado; los tests de roles lo sustituyen."""
     monkeypatch.setattr(cli, "_entorno_roles", lambda: entorno_admin())
+
+
+class AutenticadorPermisivo(Autenticador):
+    """Solo para tests: no exige sesion. NO existe en src/ ni se puede elegir por configuracion, variable de
+    entorno o argumento: el CLI real siempre usa AutenticadorSesion."""
+
+    def exigir(self, args, admin):
+        return Permiso()
+
+
+_AUTENTICADOR_REAL = cli._autenticador  # capturado al importar, antes de que ningun test lo sustituya
+
+
+@pytest.fixture(autouse=True)
+def _autenticador_permisivo(monkeypatch):
+    """Los tests existentes (anteriores a 4.5) no abren sesion: la puerta es permisiva salvo que pidan
+    `autenticador_real`."""
+    monkeypatch.setattr(cli, "_autenticador", lambda cfg, env: AutenticadorPermisivo())
+
+
+@pytest.fixture
+def autenticador_real(monkeypatch, _autenticador_permisivo):
+    """Restaura la puerta real de sesion (los tests de la puerta y de exigir_sesion)."""
+    monkeypatch.setattr(cli, "_autenticador", _AUTENTICADOR_REAL)
 
 
 @pytest.fixture(autouse=True)

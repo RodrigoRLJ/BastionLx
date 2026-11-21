@@ -8,3 +8,4 @@ ESTADO = "/var/spool/bastionlx/estado"
 DB = "/var/lib/bastionlx/bastionlx.db"
 CONFIG = "/etc/bastionlx/config.toml"
 LOG = "/var/lib/bastionlx/auditoria.log"
+AUTH = "/etc/bastionlx/auth"  # credenciales de los admins: root 0700, ficheros USUARIO.cred 0600

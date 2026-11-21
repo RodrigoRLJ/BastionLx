@@ -9,6 +9,7 @@
 # Es idempotente: los directorios y ficheros se comprueban y solo se tocan si difieren. El programa se
 # reinstala siempre desde cero; el /opt/bastionlx anterior se aparta (no se borra) a /opt/bastionlx.previo-FECHA.
 set -eu
+set -o pipefail
 
 umask 022
 
@@ -79,6 +80,20 @@ directorio /var/spool/bastionlx/trabajo 700
 directorio /var/spool/bastionlx/cuarentena 700
 directorio /var/spool/bastionlx/estado 755
 directorio /etc/bastionlx 755
+
+# Credenciales de los admins (Fase 4): root:root 0700. Si ya existe NO se corrige ni se toca nada de lo que
+# hay dentro (los .cred): solo se avisa si el modo o el dueno no son los correctos.
+DIR_AUTH=/etc/bastionlx/auth
+if [ ! -e "$DIR_AUTH" ] && [ ! -L "$DIR_AUTH" ]; then
+    ejecutar install -d -m 0700 -o root -g root "$DIR_AUTH"
+elif [ -L "$DIR_AUTH" ] || [ ! -d "$DIR_AUTH" ]; then
+    echo "aviso: $DIR_AUTH existe y no es un directorio normal: revisalo a mano (no se toca)" >&2
+elif [ "$(estado_de "$DIR_AUTH")" = "root:root 700" ]; then
+    echo "= $DIR_AUTH ya es root:root 700 (no se toca su contenido)"
+else
+    echo "aviso: $DIR_AUTH es $(estado_de "$DIR_AUTH") y deberia ser root:root 700." >&2
+    echo "       No se cambia (ni su contenido): corrigelo a mano con chown root:root y chmod 0700 sobre el directorio." >&2
+fi
 
 # --- configuracion ------------------------------------------------------------------------------
 echo
@@ -191,4 +206,11 @@ if [ "$DRY" -eq 1 ]; then
 else
     echo "Instalacion terminada. Siguiente: sudo /opt/bastionlx/bin/bastionlx-env init-baseline"
     echo "(se apartaron copias antiguas como $DESTINO.previo-*; borralas cuando todo funcione)"
+    echo
+    echo "Fase 4 (autenticacion propia), en este orden y sin saltarte ninguno:"
+    echo "  1. Desde root directo (su - o consola), con el admin presente y sin grabar la pantalla:"
+    echo "         $DESTINO/bin/bastionlx admin-alta USUARIO"
+    echo "  2. Probar el login como ese admin: sudo $DESTINO/bin/bastionlx-env login  (y sesion, cambiar-clave)"
+    echo "  3. Solo entonces: sudo ./despliegue/03-instalar-sudoers.sh  (el sudoers NO se instala automaticamente)"
+    echo "Hasta que haya credenciales y sesion, ningun comando de administracion funciona."
 fi

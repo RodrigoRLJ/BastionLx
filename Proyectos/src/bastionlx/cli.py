@@ -1,11 +1,15 @@
 """CLI de bastionlx: forense (Fases 1-2) y bastionado activo (Fase 3).
 
 Zona sin privilegios: solicitar, estado. Zona de administracion (ZONA_ADMIN): exige admin (bastionado.roles)
-antes de hacer nada; si no, mensaje, codigo 1 y registro del intento. Rutas fijas (bastionlx.rutas).
+antes de hacer nada; si no, mensaje, codigo 1 y registro del intento. Despues, la puerta unica de sesion
+(bastionado.autenticador): todo lo que no es solicitar, estado, login ni un comando de root directo exige
+sesion, y lo que no esta clasificado se niega. Rutas fijas (bastionlx.rutas).
 """
 import argparse
 import os
+import sqlite3
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 
 from bastionlx import config, rutas
@@ -14,7 +18,8 @@ from bastionlx.alertas.base import seleccionar
 from bastionlx.alertas.email import NotificadorEmail
 from bastionlx.alertas.syslog import NotificadorSyslog
 from bastionlx.baseline import store
-from bastionlx.bastionado import aprobacion, buzon, catalogo, cuarentena, efectos, ejecutor, intentos, roles
+from bastionlx.bastionado import (aprobacion, auth_cmd, autenticador, buzon, catalogo, cuarentena, efectos, ejecutor,
+                                  intentos, roles)
 from bastionlx.bastionado.solicitudes import Solicitudes
 from bastionlx.collectors import procesos, sudoers, usuarios
 from bastionlx.rules import motor
@@ -30,6 +35,9 @@ SALIDA_INCIERTA = ejecutor.SALIDA_INCIERTA  # 8, solo aprobar: timeout o fallo d
 
 ZONA_ADMIN = ("init-baseline", "scan", "show", "verificar-auditoria", "pendientes",
               "ver", "aprobar", "rechazar", "resolver", "revisar", "liberar", "terminar")
+ZONA_AUTH = ("login", "logout", "sesion", "cambiar-clave", "totp-reiniciar")  # admin con sudo (4.4); login no exige sesion
+SIN_PRIVILEGIOS = ("estado",)  # (y solicitar, que main atiende antes del parser) empleados, sin roles ni sesion
+ZONA_ROOT =("admin-alta", "admin-reset", "admin-desbloquear", "admin-estado")  # solo root directo
 REGLA_INTENTO = "INTENTO-NO-AUTORIZADO"
 REGLA_AUTORIZADO = "AUTORIZADO"
 REGLA_RECONCILIADA = "BASELINE-RECONCILIADA"
@@ -176,7 +184,132 @@ def _zona_admin(args) -> int:
     if error_cfg:
         print(f"Error de configuracion: {error_cfg}", file=sys.stderr)
         return 1
+    try:  # la puerta de sesion es lo primero tras comprobar_admin; cualquier fallo en ella niega
+        permiso = _autenticador(cfg, env).exigir(args, admin)
+    except KeyboardInterrupt:
+        print("Cancelado.", file=sys.stderr)
+        return 1
+    except Exception:
+        print(f"Error: {auth_cmd.MSG_GENERICO}", file=sys.stderr)
+        return 1
+    if not isinstance(permiso, autenticador.Permiso):  # None u otra cosa: se niega
+        return 1
+    args.puerta = permiso.sesion  # sesion ya validada (una sola vez por comando) para los comandos que la usan
     return args.fn(args, cfg, admin)
+
+
+def _autenticador(cfg: config.Config, env: roles.EntornoRoles) -> autenticador.Autenticador:
+    """La puerta real de sesion. Los tests la sustituyen por un autenticador permisivo (solo en conftest);
+    no hay opcion, variable de entorno ni configuracion que la desactive."""
+    return autenticador.AutenticadorSesion(lambda: _contexto_auth(cfg, env))
+
+
+def _zona_root(args) -> int:
+    """Comandos de arranque y recuperacion: solo root directo (roles.comprobar_root_directo). Sin sesion."""
+    env = _entorno_roles()
+    try:
+        cfg, error_cfg = config.cargar(), None
+    except config.ConfigError as e:
+        cfg, error_cfg = None, e
+    try:
+        roles.comprobar_root_directo(env)
+    except roles.NoAutorizado as e:
+        print(f"Error: '{args.cmd}' solo se puede ejecutar desde una sesion de root directa: {e}.", file=sys.stderr)
+        _registrar_intento(args.cmd, str(e), cfg or config.Config(), env)
+        return 1
+    if error_cfg:
+        print(f"Error de configuracion: {error_cfg}", file=sys.stderr)
+        return 1
+    return args.fn(args, cfg, None)
+
+
+def _reloj() -> float:
+    """El reloj se lee una vez por comando y se inyecta hacia abajo; los tests lo sustituyen."""
+    return time.time()
+
+
+def _entrada() -> auth_cmd.Entrada:
+    """getpass sobre /dev/tty y stdin; los tests inyectan una Entrada falsa."""
+    return auth_cmd.EntradaReal()
+
+
+def _uid_credenciales() -> int:
+    """Dueno esperado del directorio y los ficheros de credenciales (root); los tests usan su uid."""
+    return 0
+
+
+def _contexto_auth(cfg: config.Config, env: roles.EntornoRoles) -> auth_cmd.Contexto:
+    """Base, log (con ancla syslog), notificadores, entrada y reloj para los comandos de autenticacion."""
+    syslog = _crear_syslog(cfg)
+    log = auditlog.LogAuditoria(rutas.LOG, ancla=syslog.anclar if syslog else None)
+
+    def notificar(hallazgos: list[dict]) -> None:
+        for nombre, notificador in _crear_notificadores(cfg, syslog):
+            try:
+                notificador.enviar_lote(hallazgos)
+            except Exception as e:
+                print(f"Aviso: el notificador {nombre} fallo: {e}", file=sys.stderr)
+
+    return auth_cmd.Contexto(con=store.abrir(rutas.DB), directorio=rutas.AUTH, uid_esperado=_uid_credenciales(),
+                             log=log, notificar=notificar, entrada=_entrada(), reloj=_reloj, env=env,
+                             grupo=cfg.grupo_admin)
+
+
+def _auth(cfg: config.Config, ejecutar) -> int:
+    """Abre el contexto, ejecuta el comando y cierra la base. Cualquier fallo da mensaje generico y codigo 1,
+    sin traceback y sin datos (las capas inferiores ya traducen sus errores; esto es la red de seguridad)."""
+    ctx = None
+    try:
+        ctx = _contexto_auth(cfg, _entorno_roles())
+        return ejecutar(ctx)
+    except KeyboardInterrupt:
+        print("Cancelado.", file=sys.stderr)
+        return 1
+    except (sqlite3.Error, OSError, ValueError, TypeError):
+        print(f"Error: {auth_cmd.MSG_GENERICO}", file=sys.stderr)
+        return 1
+    finally:
+        if ctx is not None:
+            try:
+                ctx.con.close()
+            except Exception:
+                pass
+
+
+def _login(args, cfg, admin) -> int:
+    return _auth(cfg, lambda ctx: auth_cmd.login(ctx, admin, args.token))
+
+
+def _logout(args, cfg, admin) -> int:
+    return _auth(cfg, lambda ctx: auth_cmd.logout(ctx, admin, args.todas, args.token_stdin, getattr(args, "puerta", None)))
+
+
+def _sesion(args, cfg, admin) -> int:
+    return _auth(cfg, lambda ctx: auth_cmd.sesion(ctx, admin, args.token_stdin, getattr(args, "puerta", None)))
+
+
+def _cambiar_clave(args, cfg, admin) -> int:
+    return _auth(cfg, lambda ctx: auth_cmd.cambiar_clave(ctx, admin, getattr(args, "puerta", None)))
+
+
+def _totp_reiniciar(args, cfg, admin) -> int:
+    return _auth(cfg, lambda ctx: auth_cmd.totp_reiniciar(ctx, admin, getattr(args, "puerta", None)))
+
+
+def _admin_alta(args, cfg, admin) -> int:
+    return _auth(cfg, lambda ctx: auth_cmd.admin_alta(ctx, args.usuario))
+
+
+def _admin_reset(args, cfg, admin) -> int:
+    return _auth(cfg, lambda ctx: auth_cmd.admin_reset(ctx, args.usuario))
+
+
+def _admin_desbloquear(args, cfg, admin) -> int:
+    return _auth(cfg, lambda ctx: auth_cmd.admin_desbloquear(ctx, args.usuario))
+
+
+def _admin_estado(args, cfg, admin) -> int:
+    return _auth(cfg, lambda ctx: auth_cmd.admin_estado(ctx, args.usuario))
 
 
 def _solicitudes() -> Solicitudes:
@@ -512,10 +645,12 @@ def _id(texto: str) -> int:
     return int(texto)
 
 
-def main(argv: list[str] | None = None) -> int:
-    argv = sys.argv[1:] if argv is None else list(argv)
-    if argv and argv[0] == "solicitar":  # el resto es el argv de la operacion: argparse no debe interpretarlo
-        return _solicitar(argv[1:])
+def _subcomandos(parser: argparse.ArgumentParser) -> dict:
+    """nombre -> subparser."""
+    return next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction)).choices
+
+
+def _crear_parser() -> _Parser:
     parser = _Parser(prog="bastionlx")
     sub = parser.add_subparsers(dest="cmd", required=True)
     sub.add_parser("solicitar", help="(sin sudo) pide una operacion: solicitar /usr/sbin/usermod -aG sudo juan")
@@ -549,10 +684,44 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("id", type=_id)
         p.set_defaults(fn=fn)
     sub.add_parser("revisar", help="(admin) pasa a incierta las ejecuciones colgadas").set_defaults(fn=_revisar)
-    args = parser.parse_args(argv)
-    if args.cmd in ZONA_ADMIN:
-        return _zona_admin(args)
-    return args.fn(args)
+    p_login = sub.add_parser("login", help="(admin) abre sesion con contrasena y codigo TOTP (se piden por terminal)")
+    p_login.add_argument("--token", action="store_true",
+                         help="sin terminal: lee contrasena y codigo (una linea cada uno) de stdin e imprime el token")
+    p_logout = sub.add_parser("logout", help="(admin) cierra la sesion")
+    p_logout.add_argument("--todas", action="store_true", help="cierra todas tus sesiones")
+    sub.add_parser("sesion", help="(admin) muestra el estado de tu sesion (renueva la inactividad)")
+    sub.add_parser("cambiar-clave", help="(admin) cambia tu contrasena y cierra tus sesiones")
+    sub.add_parser("totp-reiniciar", help="(admin) genera un secreto TOTP nuevo y cierra tus sesiones")
+    for nombre, ayuda in (("admin-alta", "da de alta las credenciales de un admin"),
+                          ("admin-reset", "reinicia las credenciales de un admin"),
+                          ("admin-desbloquear", "levanta el bloqueo de login de un admin")):
+        p = sub.add_parser(nombre, help=f"(root directo) {ayuda}")
+        p.add_argument("usuario")
+        p.set_defaults(fn={"admin-alta": _admin_alta, "admin-reset": _admin_reset,
+                           "admin-desbloquear": _admin_desbloquear}[nombre])
+    p_estado = sub.add_parser("admin-estado", help="(root directo) estado de las credenciales y bloqueos")
+    p_estado.add_argument("usuario", nargs="?", default=None)
+    p_estado.set_defaults(fn=_admin_estado)
+    for nombre, fn in (("login", _login), ("logout", _logout), ("sesion", _sesion),
+                       ("cambiar-clave", _cambiar_clave), ("totp-reiniciar", _totp_reiniciar)):
+        sub.choices[nombre].set_defaults(fn=fn)
+    for nombre in autenticador.CON_SESION:  # modo token (2.9) en todos los comandos con sesion que no piden contrasenas
+        if nombre not in autenticador.SIN_TOKEN:
+            sub.choices[nombre].add_argument("--token-stdin", action="store_true",
+                                             help="la primera linea de stdin es el token de sesion")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv and argv[0] == "solicitar":  # el resto es el argv de la operacion: argparse no debe interpretarlo
+        return _solicitar(argv[1:])
+    args = _crear_parser().parse_args(argv)
+    if args.cmd in ZONA_ROOT:  # tienen su propia comprobacion de root directo y no pasan por la puerta de sesion
+        return _zona_root(args)
+    if args.cmd in SIN_PRIVILEGIOS:
+        return args.fn(args)
+    return _zona_admin(args)  # por defecto TODO lo demas: roles y puerta de sesion (que niega lo no clasificado)
 
 
 if __name__ == "__main__":

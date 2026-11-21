@@ -1,0 +1,17 @@
+# Ejemplo de /etc/sudoers.d/bastionlx (Fase 4, plan 2.1). Lo instala 03-instalar-sudoers.sh; no se copia a mano.
+#
+# ORDEN: se instala SOLO despues de dar de alta las credenciales de cada admin (admin-alta desde root directo)
+# y de probar que el login funciona (orden de la seccion 6 del plan). Con este fichero instalado, sudo pasa a ser
+# solo un mecanismo de elevacion, sin contrasena y restringido a un unico ejecutable.
+#
+# VALIDACION: antes de copiarlo se valida con "visudo -cf despliegue/sudoers-bastionlx.example". Un sudoers
+# roto puede dejar el sistema sin sudo: ten abierta una consola de root directo.
+#
+# SUDO GENERAL: los miembros del grupo bastionlx NO deben tener ademas sudo general (grupo sudo o similar).
+# Con sudo general un admin comprometido leeria /etc/bastionlx/auth y la base de datos, o se haria root directo
+# con "sudo su -", y la autenticacion de bastionlx no le protegeria. Sin sudo general solo puede lanzar
+# bastionlx-env, que exige sesion.
+#
+# PERMISOS: el fichero instalado debe ser root:root con modo 0440. Sin SETENV, sin env_keep y sin comodines:
+# el envoltorio ya carga /etc/bastionlx/env como root.
+%bastionlx ALL=(root) NOPASSWD: /opt/bastionlx/bin/bastionlx-env

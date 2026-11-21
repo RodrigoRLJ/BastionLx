@@ -118,3 +118,90 @@ Necesita `/tmp` sin `noexec` (como el paso 38). Usa una segunda terminal de admi
 58. **admin**: `sudo $BE init-baseline` (la baseline ya no debe incluir a los usuarios borrados) y `sudo $BE scan; echo $?`. Esperado: salida **0**.
 59. **admin**: el log de auditoria **no se borra**: es la evidencia de la prueba. Si se quiere un despliegue limpio, restaurar el snapshot del paso 1.
 60. Solo ahora, si todo salio bien: aplicar `fstab-noexec.example` y probar `cp /bin/true /tmp/p && /tmp/p` (debe dar `Permission denied`).
+
+## 12. Fase 4: autenticacion propia (contrasena y TOTP)
+Prueba de punta a punta de la autenticacion propia (plan de la Fase 4, seccion 5). Cada paso lleva el **comando**, el **resultado esperado** y el **evento de auditoria** que debe quedar en `/var/lib/bastionlx/auditoria.log` (se mira desde `kali`, que conserva su `sudo` general: `sudo grep EVENTO /var/lib/bastionlx/auditoria.log | tail -3`).
+
+**Los secretos los eliges tu y NO los pegues en ninguna parte**: ni la contrasena, ni el secreto TOTP, ni la URI otpauth, ni el codigo de 6 digitos, ni el token de sesion. No van en este documento, ni en notas, ni en capturas, ni en chats, ni en el historial de la shell. Teclealos solo en la terminal, sin grabacion de pantalla. Esta seccion no contiene ninguno y no debe contenerlos.
+
+### Preparacion previa
+1. **Snapshot de la VM** antes de empezar. Es la reversion completa.
+2. **Hora sincronizada** en la VM y en el movil: en la VM, `timedatectl` debe decir `System clock synchronized: yes`; en el movil, hora automatica. Una deriva de mas de 30 s hace fallar el codigo.
+3. **Consola de root directo abierta** (`su -` en otra terminal o la consola de VirtualBox) por si hay que recuperar: `admin-reset`, `admin-desbloquear` y quitar el sudoers solo se pueden hacer desde ahi o con el `sudo` general de `kali`.
+4. **Cuenta de prueba `admin1`** en el grupo `bastionlx` y SIN el grupo `sudo` (`kali` conserva su `sudo` general para administrar el sistema):
+
+        sudo useradd -m -s /bin/bash admin1
+        sudo usermod -aG bastionlx admin1
+        id admin1
+
+   Esperado: `id admin1` incluye `bastionlx` y no incluye `sudo`. Para abrir una terminal de `admin1` sin su contrasena: `sudo -iu admin1` desde `kali`.
+5. Rutas completas (el programa no esta en el `PATH`): `B=/opt/bastionlx/bin/bastionlx` y `BE=/opt/bastionlx/bin/bastionlx-env`. Comandos de administracion: `sudo $BE ...`. Comandos `admin-*`: **solo desde root directo**, con la ruta real `/opt/bastionlx/bin/bastionlx admin-... USUARIO` (con `sudo` se rechazan).
+6. Aplicacion TOTP en el movil lista (cualquiera que admita SHA1, 6 digitos y 30 s).
+
+### Pasos
+**F4-1. Reinstalar y comprobar que sin sesion no funciona nada.** Desde `kali`: `sudo ./despliegue/02-instalar.sh`; despues `ls -ld /etc/bastionlx/auth` y `sudo $BE pendientes; echo $?`.
+Esperado: `/etc/bastionlx/auth` es `drwx------ root root`; `pendientes` falla con `no hay sesion: haz login` y salida **1**. Log: `SESION-RECHAZADA` (como mucho una entrada cada 5 minutos por usuario).
+
+**F4-2. Alta de credenciales de `admin1` desde root directo.** En la consola de root directo, con el alumno presente: `/opt/bastionlx/bin/bastionlx admin-alta admin1`. Pide la contrasena inicial dos veces (politica: ASCII imprimible sin espacios, 12 a 128 caracteres, al menos 2 mayusculas, 2 minusculas, 2 numeros y 2 especiales), muestra el secreto TOTP en base32 en grupos de 4 y la URI otpauth **una sola vez**, y exige un codigo valido para confirmar. Copia el secreto a la aplicacion del movil y confirma con el codigo.
+Esperado: termina bien. `ls -l /etc/bastionlx/auth` muestra `admin1.cred` como `-rw------- root root`. `/opt/bastionlx/bin/bastionlx admin-estado admin1` dice que hay credenciales y que no esta bloqueado, sin secretos ni hashes. Log: `ADMIN-ALTA` (critico, uid 0).
+
+**F4-3. Instalar el sudoers restringido (solo ahora).** Desde `kali`: `sudo ./despliegue/03-instalar-sudoers.sh --dry-run` y luego `sudo ./despliegue/03-instalar-sudoers.sh`. Despues, como `admin1`: `sudo cat /etc/bastionlx/auth/admin1.cred` y `sudo ls /etc/bastionlx/auth`.
+Esperado: el guion valida con `visudo -cf` e instala `/etc/sudoers.d/bastionlx` (`root:root` 440). Los dos comandos de `admin1` **fallan** (`sorry, user admin1 is not allowed to execute ...`): con el sudoers restringido solo puede lanzar `bastionlx-env`. Un segundo `03-instalar-sudoers.sh` dice que ya es identico. Si no hubiera credenciales, el guion se negaria. Aqui el sudoers va antes de probar el login porque `admin1` no tiene otro `sudo`; en un despliegue real los admins ya entran por su `sudo` actual y el login se prueba antes de instalar el sudoers (ver `despliegue/README.md`).
+
+**F4-4. Sin sesion, rechazado.** Como `admin1`: `sudo $BE pendientes; echo $?`.
+Esperado: `no hay sesion: haz login`, salida **1**. Log: `SESION-RECHAZADA`.
+
+**F4-5. Primer login y sesion restringida.** Como `admin1`: `sudo $BE login` (pide contrasena y codigo, sin eco). Despues `sudo $BE pendientes` y `sudo $BE cambiar-clave` (prueba antes una clave que incumpla la politica, p. ej. demasiado corta o sin especiales).
+Esperado: `Sesion abierta para admin1 (...)` y el aviso de que debe cambiar la contrasena; `pendientes` falla con `debes cambiar la clave: ejecuta cambiar-clave`; `cambiar-clave` pide la actual y la nueva dos veces, rechaza las claves que incumplen y nombra la regla sin repetir la clave; al cambiarla dice `Contrasena cambiada. Se han cerrado todas tus sesiones: haz login de nuevo.` Haz `sudo $BE login` otra vez con la nueva (espera al siguiente codigo del movil, ver F4-8). Log: `LOGIN-OK`, `SESION-RECHAZADA` (restringida), `CLAVE-CAMBIADA` (critico), `LOGIN-OK`.
+
+**F4-6. Con sesion.** Como `admin1`: crea antes una solicitud con `$B solicitar /usr/sbin/useradd -m prueba4`; despues `sudo $BE pendientes`, `sudo $BE ver ID`, `sudo $BE aprobar ID` y `sudo $BE sesion`.
+Esperado: los comandos funcionan; `sesion` muestra `usuario: admin1`, `modo: terminal ...`, `restringida: no`, `caduca por inactividad en: ...` (15 minutos) y `caduca por maximo absoluto en: ...` (4 horas). Cada comando autenticado renueva la inactividad.
+
+**F4-7. Fallos y bloqueo.** Con la sesion cerrada (`sudo $BE logout`), repite `sudo $BE login` tres veces mal: contrasena mal, codigo mal, y las dos mal. Despues un cuarto intento con los datos **correctos**.
+Esperado: los tres fallos dan el mismo mensaje `credenciales incorrectas`; al tercero, `cuenta bloqueada hasta HH:MM UTC` (5 minutos). El intento correcto durante el bloqueo tambien se rechaza. Pasados los 5 minutos, tres fallos mas dan un bloqueo de **1 hora**. Desde root directo: `/opt/bastionlx/bin/bastionlx admin-estado admin1` muestra el bloqueo y `/opt/bastionlx/bin/bastionlx admin-desbloquear admin1` lo levanta. Log: `LOGIN-FALLIDO` (sospechoso), `LOGIN-BLOQUEO` (critico; llega el correo) y `ADMIN-DESBLOQUEO` (critico).
+
+**F4-8. Anti reutilizacion del codigo.** Con la sesion cerrada, `sudo $BE login` con un codigo valido; `sudo $BE logout`; y otro `sudo $BE login` con **el mismo codigo** (dentro de los mismos 30 s).
+Esperado: el primero entra; el segundo falla con `credenciales incorrectas` (un codigo ya usado no vale; hay que esperar al siguiente). Log: `LOGIN-OK` y despues `LOGIN-FALLIDO`. No encadenes 3 fallos seguidos: bloquearias la cuenta.
+
+**F4-9. Caducidad.** Con sesion abierta, deja la terminal 15 minutos sin usar y ejecuta `sudo $BE sesion; echo $?`.
+Esperado: `no hay sesion: haz login`, salida **1**. Log: `SESION-EXPIRADA` (normal) y `SESION-RECHAZADA`. El maximo absoluto de 4 horas no se prueba a mano (solo con tests y reloj inyectado: `tests/test_sesiones.py`).
+
+**F4-10. `cambiar-clave` y `totp-reiniciar` cierran todas las sesiones.** Abre sesion en dos terminales de `admin1` (`sudo -iu admin1` y `sudo $BE login` en cada una). En la primera: `sudo $BE totp-reiniciar` (pide contrasena actual y codigo actual, muestra el secreto nuevo una vez y exige un codigo del secreto nuevo; actualiza la aplicacion del movil). Despues, en la segunda, `sudo $BE sesion`. Repite con `sudo $BE cambiar-clave`.
+Esperado: `Secreto TOTP reiniciado. Se han cerrado todas tus sesiones: haz login de nuevo.`; la segunda terminal recibe `no hay sesion: haz login`. Log: `TOTP-REINICIADO` y `CLAVE-CAMBIADA` (criticos). Ademas, `sudo $BE logout` cierra la sesion actual y `sudo $BE logout --todas` todas las del usuario (log: `LOGOUT`).
+
+**F4-11. Otra terminal.** Con sesion en la terminal A, abre otra terminal B de `admin1` y ejecuta `sudo $BE sesion`.
+Esperado: en B, `no hay sesion: haz login` (la sesion va ligada a usuario y terminal); en A sigue valiendo. Log: `SESION-RECHAZADA`.
+
+**F4-12. Modo token.** Solo `login`, `logout` y `sesion` admiten token por ahora; `cambiar-clave` y `totp-reiniciar` exigen terminal. Es un limite provisional hasta la aplicacion grafica de la Fase 5. En una terminal de `admin1`: `TOKEN=$(sudo $BE login --token)` y teclea la contrasena en una linea y el codigo en la siguiente (con `--token` no hay `getpass`: se leen de stdin y pueden verse en pantalla, asi que hazlo sin grabacion y sin nadie mirando). El token se imprime **una sola vez**: guardalo solo en la variable, sin `echo`. Despues: `printf '%s\n' "$TOKEN" | sudo $BE sesion --token-stdin` y `printf '%s\n' "$TOKEN" | sudo $BE logout --token-stdin`.
+Esperado: `sesion` muestra `modo: token`; tras `logout` el mismo token ya no vale (`no hay sesion: haz login`). Log: `LOGIN-OK` y `LOGOUT`. Al terminar: `unset TOKEN`.
+
+**F4-13. Empleados sin autenticarse.** Como `empleado1` (o cualquier usuario sin sudo): `$B solicitar /usr/sbin/useradd -m auto4` y `$B estado`.
+Esperado: funcionan sin sesion ni login. `solicitar`, `estado`, `login` y la ayuda (`-h`) son lo unico que no exige sesion.
+
+**F4-14. Root directo.** En la consola de root directo: `/opt/bastionlx/bin/bastionlx admin-estado` y `/opt/bastionlx/bin/bastionlx scan; echo $?`.
+Esperado: `admin-estado` lista a `admin1` sin secretos; `scan` se **rechaza** con salida **1**: desde root directo solo valen `admin-alta`, `admin-reset`, `admin-desbloquear` y `admin-estado`. Con `sudo`, los `admin-*` tambien se rechazan.
+
+**F4-15. Limpieza.** Desde root directo: `userdel -r admin1` y `rm /etc/bastionlx/auth/admin1.cred` (solo ese fichero; no borres el directorio). Deja el sudoers instalado o quitalo (`rm /etc/sudoers.d/bastionlx`) segun se decida. Comprueba con `ls -l /etc/bastionlx/auth`.
+Esperado: `admin1` y su `.cred` desaparecen. El log de auditoria no se borra: es la evidencia (`verificar-auditoria` exige sesion de un admin con credenciales). Si se quiere un despliegue limpio, restaura el snapshot.
+
+### Eventos de auditoria de la Fase 4
+`LOGIN-OK`, `LOGIN-FALLIDO`, `LOGIN-BLOQUEO`, `LOGOUT`, `SESION-EXPIRADA`, `SESION-RECHAZADA`, `CLAVE-CAMBIADA`, `TOTP-REINICIADO`, `ADMIN-ALTA`, `ADMIN-RESET`, `ADMIN-DESBLOQUEO`. `ADMIN-RESET` no sale en los pasos anteriores: pruebalo con `/opt/bastionlx/bin/bastionlx admin-reset admin1` desde root directo (como `admin-alta`, pero para quien ya tiene credenciales: cierra sus sesiones y pone a cero los bloqueos; vuelve a exigir `cambiar-clave` en el primer login). Ninguno lleva contrasenas, codigos, secretos, hashes ni tokens: si ves alguno, para y anotalo.
+
+### Resultados
+| Paso | Que se prueba | OK | Fallo | Notas |
+|---|---|---|---|---|
+| F4-1 | Reinstalar; sin sesion se niega; `/etc/bastionlx/auth` 0700 | [ ] | [ ] | |
+| F4-2 | `admin-alta admin1`; fichero 0600; `ADMIN-ALTA` | [ ] | [ ] | |
+| F4-3 | Sudoers con `visudo -cf`; `admin1` no lee `auth` | [ ] | [ ] | |
+| F4-4 | `pendientes` sin sesion rechazado | [ ] | [ ] | |
+| F4-5 | Login, sesion restringida, `cambiar-clave` y politica | [ ] | [ ] | |
+| F4-6 | `pendientes`, `ver`, `aprobar` y `sesion` con sesion | [ ] | [ ] | |
+| F4-7 | Fallos, bloqueo de 5 minutos y de 1 hora, `admin-desbloquear` | [ ] | [ ] | |
+| F4-8 | Anti reutilizacion del codigo | [ ] | [ ] | |
+| F4-9 | Caducidad a los 15 minutos | [ ] | [ ] | |
+| F4-10 | `cambiar-clave` y `totp-reiniciar` cierran todas las sesiones | [ ] | [ ] | |
+| F4-11 | La sesion no vale en otra terminal | [ ] | [ ] | |
+| F4-12 | `login --token` y `--token-stdin` | [ ] | [ ] | |
+| F4-13 | `solicitar` y `estado` sin autenticarse | [ ] | [ ] | |
+| F4-14 | Root directo: solo `admin-*`; `scan` rechazado | [ ] | [ ] | |
+| F4-15 | Limpieza | [ ] | [ ] | |

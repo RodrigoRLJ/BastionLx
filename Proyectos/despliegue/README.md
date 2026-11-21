@@ -91,3 +91,60 @@ Lo mas seguro es el snapshot previo.
 - No guardes la clave SMTP en el repo, en `config.toml` (se rechaza) ni en la linea de comandos. Solo en `/etc/bastionlx/env` (root, 600).
 - `noexec` en `/tmp` no sustituye a la cuarentena (que es reactiva); es prevencion complementaria. Aplicalo al final.
 - Un usuario local puede llenar el buzon o el disco: usa un sistema de ficheros aparte para `/var/spool/bastionlx` (ver `fstab-noexec.example`).
+
+## Fase 4: autenticacion propia (contrasena y TOTP)
+La Fase 4 anade autenticacion propia de la herramienta: contrasena de bastionlx (distinta de la del sistema) mas codigo TOTP de 6 digitos al iniciar sesion con `login`. La sesion caduca a los 15 minutos de inactividad y a las 4 horas como maximo, y va ligada al usuario y a su terminal (modo token, sin terminal, para la futura aplicacion grafica de la Fase 5). **Sin sesion no funciona ningun comando de administracion.** Esto sustituye a lo dicho arriba sobre `sudo` y sobre la sesion root directa; el resto de la Fase 3 no cambia.
+
+### Orden de despliegue seguro
+Con la herramienta nueva instalada y SIN credenciales dadas de alta, ningun comando de administracion funciona. Orden (no lo cambies):
+1. **Snapshot de la VM y consola de root directo abierta** (`su -` o consola de VirtualBox) por si hay que recuperar.
+2. `sudo ./despliegue/02-instalar.sh --dry-run` y luego `sudo ./despliegue/02-instalar.sh`. Crea `/etc/bastionlx/auth` (`root:root` 0700) si no existe; si existe solo avisa de un modo o dueno incorrectos y nunca toca los `.cred` de dentro.
+3. **`admin-alta` por cada admin, desde root directo**, con el admin presente y sin grabacion de pantalla: `/opt/bastionlx/bin/bastionlx admin-alta USUARIO`. Pide la contrasena inicial dos veces, muestra el secreto TOTP una sola vez (base32 y URI otpauth) y exige un codigo valido antes de guardar.
+4. **Probar `login`** como ese admin (`sudo /opt/bastionlx/bin/bastionlx-env login`, el primer login pide `cambiar-clave`) y las operaciones habituales. Hasta instalar el sudoers, los admins siguen entrando por su `sudo` actual.
+5. **Solo entonces**, `sudo ./despliegue/03-instalar-sudoers.sh --dry-run` y `sudo ./despliegue/03-instalar-sudoers.sh`, y, si se decide, quitar el `sudo` general a los admins.
+6. `despliegue/PRUEBA-E2E.md`, seccion 12: prueba de punta a punta.
+
+`02-instalar.sh` NO instala el sudoers (no se instala automaticamente): tras una reinstalacion el sudoers que ya hubiera sigue como estaba.
+
+### Politica de contrasena y bloqueo
+- Contrasena: solo ASCII imprimible sin espacios, de 12 a 128 caracteres, con al menos 2 mayusculas, 2 minusculas, 2 numeros y 2 caracteres especiales. Sin cambio periodico obligatorio: solo se cambia por perdida o sospecha de compromiso.
+- Bloqueo del login: 3 fallos seguidos dan 5 minutos; otros 3 fallos tras esos 5 minutos dan 1 hora, y cada bloqueo posterior tambien 1 hora. Un login correcto lo pone a cero. El mensaje de fallo es siempre `credenciales incorrectas`.
+- Sin sesion no funciona ningun comando de administracion. Lo unico que no la exige es `solicitar`, `estado`, `login` y la ayuda (`-h`, `--help`); los `admin-*` solo desde root directo.
+
+### 03-instalar-sudoers.sh y sudoers-bastionlx.example
+`sudoers-bastionlx.example` contiene una unica regla: `%bastionlx ALL=(root) NOPASSWD: /opt/bastionlx/bin/bastionlx-env`, sin `SETENV`, sin `env_keep` y sin comodines. `sudo` pasa a ser solo un mecanismo de elevacion hacia ese unico ejecutable (el envoltorio ya carga `/etc/bastionlx/env`). Este guion:
+- exige root, que exista el grupo `bastionlx` y al menos un `*.cred` en `/etc/bastionlx/auth` (si no, se niega y explica que hay que hacer `admin-alta` antes);
+- valida el ejemplo con `visudo -cf`, lo copia a un temporal oculto de `/etc/sudoers.d/` con modo 0440 `root:root`, lo valida de nuevo y lo mueve a `/etc/sudoers.d/bastionlx` de forma atomica;
+- si `/etc/sudoers.d/bastionlx` ya existe y es distinto, muestra la diferencia y se niega salvo con `--reemplazar`; si es identico no hace nada (idempotente). Admite `--dry-run`.
+
+**Los miembros del grupo `bastionlx` no deben tener ademas `sudo` general**: con el, un admin comprometido leeria `/etc/bastionlx/auth` y la base de datos, o se haria root directo con `sudo su -`, y la autenticacion no le protegeria.
+
+### Comandos nuevos
+| Comando | Desde donde | Que hace |
+|---|---|---|
+| `login [--token]` | admin (`sudo`) | contrasena y codigo TOTP por terminal; abre la sesion. `--token`: los lee de stdin e imprime un token una sola vez |
+| `logout [--todas]` | admin con sesion | cierra la sesion actual (o todas las del usuario) |
+| `sesion` | admin con sesion | usuario, terminal o modo token y tiempo que queda |
+| `cambiar-clave` | admin con sesion | cambia la contrasena y cierra todas las sesiones; exige terminal |
+| `totp-reiniciar` | admin con sesion | secreto TOTP nuevo y cierra todas las sesiones; exige terminal |
+| `admin-alta USUARIO` | root directo | da de alta las credenciales de un admin |
+| `admin-reset USUARIO` | root directo | reinicia las credenciales de un admin (cierra sus sesiones y pone a cero los bloqueos) |
+| `admin-desbloquear USUARIO` | root directo | levanta un bloqueo de login |
+| `admin-estado [USUARIO]` | root directo | credenciales, bloqueo y sesiones; nunca muestra secretos ni hashes |
+
+`login`, `logout` y `sesion` admiten el modo token (`--token-stdin` lee el token de la primera linea de stdin). `cambiar-clave` y `totp-reiniciar` exigen terminal por ahora: es un limite provisional hasta la aplicacion grafica de la Fase 5.
+
+### Recuperacion
+- Perdida de contrasena o del movil: `admin-reset USUARIO` desde root directo (el admin presente; secreto nuevo y primer login con `cambiar-clave`).
+- Cuenta bloqueada: `admin-desbloquear USUARIO` desde root directo.
+- Todos los admins sin credenciales: `admin-reset` desde root directo para cada uno.
+- Un sudoers roto: desde la consola de root directo, `rm /etc/sudoers.d/bastionlx`.
+
+### Limites conocidos
+- No hay `scan` automatico ni proceso privilegiado permanente: los admins lanzan `scan` a mano y periodicamente.
+- Las credenciales viven en el mismo equipo que protegen y las lee root. Con el sudoers restringido los admins no pueden leerlas; con `sudo` general un admin comprometido si, y la autenticacion no le protege.
+- La sesion es una ventana: hasta 15 minutos de inactividad (4 horas como maximo) una terminal desatendida puede ejecutar operaciones.
+- Quien tenga `sudo` general puede aparentar root directo con `sudo su -`; por eso los admins no deben tener `sudo` general.
+- Quien controle la sesion de un admin puede bloquear su `login` con fallos repetidos (denegacion de servicio contra esa cuenta); queda auditado y `admin-desbloquear` lo levanta.
+- Perder el movil exige `admin-reset`. Una deriva de reloj de mas de 30 s entre el movil y el equipo hace fallar el codigo.
+- El secreto TOTP y la contrasena inicial se muestran o teclean en la consola de root directo con el admin presente y sin grabacion de pantalla.

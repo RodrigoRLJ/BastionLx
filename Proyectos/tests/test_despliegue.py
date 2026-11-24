@@ -155,3 +155,21 @@ def test_e2e_cubre_los_casos_del_plan():
                   "OP-SIN-APROBAR", "AUTOAPROBADA", "INTENTO-NO-AUTORIZADO", "su -", "sudo -i",
                   "verificar-auditoria", "bastionlx-env", "/tmp/sleepx", "chattr +i", "7 dias", "-I"):
         assert clave in t, clave
+
+
+# --- bloque 5.7: lanzador de escritorio (detalle en test_lanzador_escritorio.py) ---------------------
+
+@pytest.mark.parametrize("nombre", ["bastionlx-gui.desktop", "bastionlx.svg"])
+def test_lanzador_de_escritorio_existe_y_es_ascii(nombre):
+    assert (DESP / nombre).is_file()
+    assert _texto(nombre).isascii()  # test_ascii.py no recorre .desktop ni .svg
+
+
+def test_instalar_instala_el_lanzador_de_escritorio_sin_romper_lo_demas():
+    c = _codigo("02-instalar.sh")
+    assert "/usr/share/applications/bastionlx-gui.desktop" in c
+    assert "/usr/share/icons/hicolor/scalable/apps/bastionlx.svg" in c
+    assert "install -m 644 -o root -g root" in c
+    # lo anterior sigue igual: sin -e, shebang con -I, envoltorio y dry-run
+    assert "python3 -m venv" in c and "#!$DESTINO/bin/python3 -I" in c and 'ejecutar install -m 755 -o root -g root "$DESPLIEGUE/bastionlx-env"' in c
+    assert c.index("1s|") < c.index("/usr/share/applications/bastionlx-gui.desktop")  # primero el programa, luego el icono

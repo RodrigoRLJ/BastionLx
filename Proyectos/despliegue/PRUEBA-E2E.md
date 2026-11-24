@@ -205,3 +205,66 @@ Esperado: `admin1` y su `.cred` desaparecen. El log de auditoria no se borra: es
 | F4-13 | `solicitar` y `estado` sin autenticarse | [ ] | [ ] | |
 | F4-14 | Root directo: solo `admin-*`; `scan` rechazado | [ ] | [ ] | |
 | F4-15 | Limpieza | [ ] | [ ] | |
+
+## 13. Fase 5: aplicacion grafica (bastionlx-gui)
+Prueba manual de la GUI en la VM. Misma regla que la seccion 12: **los secretos los eliges tu y NO los pegues en ninguna parte** (ni contrasena, ni secreto TOTP, ni codigos, ni token): ni en este documento, ni en notas, ni en capturas. El secreto TOTP nuevo se anota SOLO a mano en la aplicacion del movil; la GUI no lo copia al portapapeles ni ofrece copiarlo.
+
+### Preparacion previa
+1. **Snapshot de la VM** y **consola de root directo abierta** (`su -` o consola de VirtualBox): es la salida si un cambio de contrasena o de TOTP sale mal (`/opt/bastionlx/bin/bastionlx admin-reset admin1` y `/opt/bastionlx/bin/bastionlx admin-desbloquear admin1`, solo desde ahi).
+2. Estado de la seccion 12: `admin1` con credenciales dadas de alta, en el grupo `bastionlx` y sin `sudo` general, con el sudoers restringido instalado (F4-3) y la aplicacion de codigos del movil con su secreto. **Hora sincronizada** (F4-prep 2).
+3. `python3 -c "import tkinter"` sin error (si falla: `sudo apt install python3-tk`) y una pantalla: la consola grafica de la VM. La GUI se abre como `admin1`: lo mas simple es iniciar sesion grafica como `admin1`; si prefieres seguir con `kali`, en su sesion grafica `xhost +SI:localuser:admin1` y, en la terminal de `admin1` (`sudo -iu admin1`), `export DISPLAY=:0`.
+4. Para el paso de Solicitudes, `empleado1` (seccion 0, paso 5) o cualquier usuario sin permisos que pueda lanzar `$B solicitar`.
+5. Cada codigo TOTP vale una vez (anti reutilizacion): entre dos entradas seguidas espera al siguiente codigo (30 s). No encadenes 3 fallos de login: bloquearias la cuenta.
+
+### Pasos
+**G-1. Lanzador.** `head -1 /opt/bastionlx/bin/bastionlx-gui` y, como root (`sudo /opt/bastionlx/bin/bastionlx-gui; echo $?`).
+Esperado: `#!/opt/bastionlx/bin/python3 -I` y, como root, el mensaje `no se debe ejecutar como root` con salida **1** y ninguna ventana. Sin pantalla (`env -u DISPLAY /opt/bastionlx/bin/bastionlx-gui; echo $?`) dice que no hay pantalla (`DISPLAY`), salida **1**.
+
+**G-2. Login.** Como `admin1`, con pantalla: `/opt/bastionlx/bin/bastionlx-gui`. Primero UN intento con la contrasena mal y un codigo cualquiera de 6 digitos; despues, con los datos correctos.
+Esperado: ventana de login con `Usuario del sistema: admin1`; el intento malo dice `credenciales incorrectas` y deja vacios los dos campos (el codigo se valida de 6 digitos antes de enviarse); el correcto abre la ventana principal (o la pantalla restringida, G-3) con el usuario, la cuenta atras y las pestanas Solicitudes, Historico, Sistema y Cuenta. Log: `LOGIN-FALLIDO` y `LOGIN-OK`.
+
+**G-3. Pantalla restringida (solo si la cuenta es nueva o viene de `admin-reset`).** Debe verse `Debes cambiar la contrasena antes de continuar`. Prueba una contrasena que incumpla la politica y despues una valida.
+Esperado: la politica fallida muestra la regla incumplida sin repetir la contrasena y vacia los tres campos; la valida vuelve al login con `Contrasena cambiada. Entra de nuevo.`. Log: `CLAVE-CAMBIADA`.
+
+**G-4. Solicitudes.** Desde otra terminal, como `empleado1`: `$B solicitar /usr/sbin/useradd -m guia1` y `$B solicitar /usr/sbin/useradd -m guia2`. En la GUI, pestana Solicitudes (carga la lista al abrirla; despues solo con Actualizar).
+Esperado: salen las dos pendientes; al elegir una se ve el detalle. Aprobar la primera: aparece un dialogo de confirmacion (Cancelar por defecto; Escape cancela); al confirmar, la linea de estado dice que se ejecuto y `id guia1` existe. Rechazar la segunda con un motivo: `id guia2` falla. Log: `AUTOAPROBADA` no sale (aprueba `admin1`, no el solicitante).
+
+**G-5. Historico.** Pestana Historico: Consultar con Regla `LOGIN-OK` y Limite `5`; despues un Desde invalido (`2026-13-45`); despues "Verificar cadena".
+Esperado: la tabla muestra como mucho 5 filas `LOGIN-OK`, mas recientes primero, con el detalle de la fila elegida; el valor invalido solo da un mensaje en la linea de estado (no llama al nucleo); la cadena sale INTEGRA. Si se manipula el log a mano (paso 36), saldria ROTA con la linea afectada.
+
+**G-6. Sistema.** Pestana Sistema: "Ver baseline", "Ver hallazgos" y "Inicializar baseline...". En el primer dialogo, Confirmar; en el segundo, escribir `baseline` en minusculas y despues pulsar Cancelar.
+Esperado: la baseline y los hallazgos salen en la tabla (la pestana no ejecuta nada al abrirse); con `baseline` en minusculas el boton Ejecutar sigue deshabilitado; al cancelar NO se ejecuta nada (la linea de estado no dice `Baseline N guardada`). Solo con `BASELINE` exacto se ejecutaria: no lo hagas salvo que quieras regenerar la baseline.
+
+**G-7. Cuenta: estado de la sesion.** Pestana Cuenta: "Actualizar estado".
+Esperado: usuario `admin1`, sesion restringida `no`, inactividad cercana a 15:00 y maximo cercano a 4:00:00 (valores del nucleo), y el texto que explica que la cuenta atras de la barra superior es local y orientativa. No hay llamadas al abrir la pestana ni periodicas.
+
+**G-8. Cuenta: cambiar contrasena.** "Cambiar contrasena...": el dialogo muestra la politica (12 a 128 caracteres, ASCII imprimible sin espacios, 2 mayusculas, 2 minusculas, 2 numeros y 2 especiales). Prueba (a) la actual mal, (b) la nueva y su repeticion distintas, (c) una nueva que incumpla la politica y (d) una valida. Como mucho DOS intentos fallidos con la actual mal.
+Esperado: cada fallo muestra su motivo en el dialogo (`credenciales incorrectas`, `las contrasenas no coinciden`, la regla de la politica) sin repetir nunca una contrasena y deja los tres campos vacios; (d) cierra todas las sesiones y vuelve al login con `Contrasena cambiada. Entra de nuevo.`. Entra con la nueva (siguiente codigo). Log: `CLAVE-CAMBIADA` (critico).
+
+**G-9. Cuenta: reiniciar TOTP y ABORTAR.** "Reiniciar TOTP...": contrasena actual y codigo actual, Continuar. Con el secreto a la vista: intenta seleccionarlo con el raton (no se puede), comprueba que no hay boton de copiar ni QR y que baja la cuenta atras de 5 minutos. Anota el secreto SOLO si quieres comprobar la forma (8 grupos de 4); NO lo anadas al movil todavia. Cancela (repite despues con Escape y con la X de la ventana).
+Esperado: el secreto sale una sola vez, en grupos de 4, con el aviso `Se muestra una sola vez...`; al cancelar, el dialogo se cierra, la pestana avisa de que NO se ha cambiado nada y la sesion sigue abierta (Actualizar estado funciona). El movil sigue valiendo con el secreto de siempre (como el codigo ya se uso, espera al siguiente para el proximo login). Log: NO sale `TOTP-REINICIADO`. Opcional: deja el dialogo abierto 5 minutos sin escribir: se cierra solo avisando del plazo agotado y de que no se cambio nada.
+
+**G-10. Cuenta: reiniciar TOTP completo.** Con la consola de root directo a mano. "Reiniciar TOTP...", Continuar, anota el secreto A MANO como cuenta nueva en la aplicacion del movil (sin copiar), escribe primero un codigo erroneo y despues el correcto.
+Esperado: el codigo erroneo dice `Codigo incorrecto. Intentos restantes: 2` y vacia el campo; el correcto cierra todas las sesiones y vuelve al login con `TOTP reiniciado. Entra de nuevo con el codigo nuevo.`; entras con el codigo del secreto nuevo. Log: `TOTP-REINICIADO` (critico). Variante (cuenta de prueba, no la unica): tres codigos erroneos seguidos cierran el dialogo con aviso de que no se ha cambiado nada y el secreto antiguo sigue valiendo.
+
+**G-11. Una sola llamada a la vez.** Con el dialogo de reiniciar TOTP abierto, intenta usar el resto de la ventana (otras pestanas, "Cerrar sesion").
+Esperado: el dialogo es modal y los botones de la ventana principal estan deshabilitados mientras esta abierto; al cerrarlo se habilitan.
+
+**G-12. Cerrar sesion.** En la pestana Cuenta, "Cerrar sesion" (vuelve al login con `Sesion cerrada`); entra otra vez y prueba "Cerrar todas mis sesiones". Despues entra, y cierra la ventana con la X de la ventana principal.
+Esperado: las tres formas cierran la sesion en el nucleo. Log: tres `LOGOUT` (desde `kali`: `sudo grep LOGOUT /var/lib/bastionlx/auditoria.log | tail -3`).
+
+### Resultados
+| Paso | Que se prueba | OK | Fallo | Notas |
+|---|---|---|---|---|
+| G-1 | Lanzador con `-I`; se niega como root y sin pantalla | [ ] | [ ] | |
+| G-2 | Login correcto e incorrecto; campos vaciados | [ ] | [ ] | |
+| G-3 | Pantalla restringida y cambio de contrasena inicial | [ ] | [ ] | |
+| G-4 | Solicitudes: lista, detalle, aprobar y rechazar con confirmacion | [ ] | [ ] | |
+| G-5 | Historico: filtros, filtro invalido y verificar cadena | [ ] | [ ] | |
+| G-6 | Sistema: baseline, hallazgos y cancelar `init-baseline` | [ ] | [ ] | |
+| G-7 | Cuenta: estado real de la sesion | [ ] | [ ] | |
+| G-8 | Cuenta: cambiar contrasena (errores y exito) | [ ] | [ ] | |
+| G-9 | Cuenta: reiniciar TOTP y abortar (Cancelar, Escape, X, plazo) | [ ] | [ ] | |
+| G-10 | Cuenta: reiniciar TOTP completo y tres codigos erroneos | [ ] | [ ] | |
+| G-11 | Exclusion: nada mas funciona con el dialogo abierto | [ ] | [ ] | |
+| G-12 | Cerrar sesion, cerrar todas y cerrar la ventana | [ ] | [ ] | |

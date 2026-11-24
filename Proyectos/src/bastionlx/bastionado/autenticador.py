@@ -29,11 +29,13 @@ from bastionlx.bastionado.roles import Admin
 SIN_SESION = ("solicitar", "estado", "login")
 # Con sesion: toda la zona de administracion.
 CON_SESION = ("init-baseline", "scan", "show", "verificar-auditoria", "pendientes", "ver", "aprobar", "rechazar",
-              "resolver", "revisar", "liberar", "terminar", "logout", "sesion", "cambiar-clave", "totp-reiniciar")
+              "resolver", "revisar", "liberar", "terminar", "logout", "sesion", "cambiar-clave", "totp-reiniciar",
+              "auditoria")
 # Con sesion restringida (debe_cambiar) solo estos (los que ya permitia el bloque 4.4).
 PERMITIDOS_RESTRINGIDA = ("logout", "sesion", "cambiar-clave")
-# Piden contrasenas por /dev/tty: exigen terminal y no admiten --token-stdin.
-SIN_TOKEN = ("cambiar-clave", "totp-reiniciar")
+# Comandos que no admiten --token-stdin. Vacia desde la Fase 5 (5.1): cambiar-clave y totp-reiniciar tienen un
+# dialogo por stdin para la GUI. Se mantiene para que anadir uno que lo rechace siga siendo una decision explicita.
+SIN_TOKEN = ()
 
 MSG_RESTRINGIDA = "debes cambiar la clave: ejecuta cambiar-clave"
 MSG_SIN_CLASIFICAR = "comando sin clasificar en la puerta de sesion: se niega"

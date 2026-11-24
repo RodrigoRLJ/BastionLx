@@ -99,9 +99,10 @@ def test_entrypoint_lanza_python_con_I():
     datos = tomllib.loads((RAIZ / "pyproject.toml").read_text())
     assert "scripts" not in datos["project"]  # el lanzador generado no admite -I
     scripts = datos["tool"]["setuptools"]["script-files"]
-    assert scripts == ["scripts/bastionlx"]
-    primera = (RAIZ / scripts[0]).read_text().splitlines()[0]
-    assert primera.startswith("#!python") and primera.split()[1:] == ["-I"]
+    assert scripts == ["scripts/bastionlx", "scripts/bastionlx-gui"]  # el segundo es el lanzador de la GUI (5.2)
+    for script in scripts:
+        primera = (RAIZ / script).read_text().splitlines()[0]
+        assert primera.startswith("#!python") and primera.split()[1:] == ["-I"]
 
 
 def test_modulo_main_existe():

@@ -1,0 +1,9 @@
+#!python -I
+# Entrypoint instalado de la GUI de bastionlx (Fase 5, 5.2). Igual que scripts/bastionlx: al instalar, pip sustituye
+# "#!python" por la ruta del Python del venv y conserva "-I" (modo aislado). Se ejecuta como el usuario admin, no
+# como root: la GUI invoca sudo -n por dentro.
+import sys
+
+from bastionlx.gui.app import main
+
+sys.exit(main())

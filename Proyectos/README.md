@@ -192,6 +192,25 @@ Perdida de contrasena o del movil: `admin-reset USUARIO` desde root directo. Cue
 - Perder el movil exige `admin-reset`. Una deriva de reloj de mas de 30 s entre el movil y el equipo hace fallar el codigo.
 - El secreto TOTP y la contrasena inicial solo se teclean o muestran con el admin presente y sin grabacion de pantalla.
 
+## Aplicacion grafica (Fase 5)
+`bastionlx-gui` es una ventana Tkinter para que los admins hagan lo mismo que con el CLI sin teclear comandos. No hay roles: todos los admins del grupo `bastionlx` pueden hacer lo mismo. Diseno en `docs/gui.md`; pasos de prueba manual en `despliegue/PRUEBA-E2E.md` (seccion 13).
+
+- **Requisitos**: el paquete `python3-tk` del sistema y una pantalla (variable `DISPLAY`). Sin ellos el lanzador sale con un mensaje claro.
+- **Como se lanza**: como tu usuario admin (miembro del grupo `bastionlx`), con `/opt/bastionlx/bin/bastionlx-gui` (lo instala `02-instalar.sh` junto a `bastionlx`). **Nunca como root**: el lanzador se niega. Necesita que `sudo -n` pueda lanzar `bastionlx-env` sin contrasena, que es justo lo que da el sudoers restringido de `03-instalar-sudoers.sh`; si no, la GUI avisa de que falta.
+- **Lanzador de escritorio**: `02-instalar.sh` instala tambien una entrada en el menu de aplicaciones llamada "bastionlx" (con icono), asi que se abre con doble clic sin terminal. Para tenerla en el escritorio: `cp /usr/share/applications/bastionlx-gui.desktop ~/Desktop/` y marcarlo como de confianza si el gestor de archivos lo pide. Si el arranque falla, el motivo sale tambien en una ventana de aviso. Para quitarlo, ver `despliegue/README.md`.
+- **Es un cliente fino del CLI**: no toca el nucleo ni lee ficheros del sistema. Cada accion ejecuta `sudo -n -- /opt/bastionlx/bin/bastionlx-env SUBCOMANDO ...` con lista de argumentos (sin shell) y entorno minimo, y usa el modo token: el token de sesion, la contrasena y los codigos viajan solo por stdin (`--token-stdin`), nunca en argumentos, entorno, ficheros ni logs. Una llamada al nucleo a la vez. Ante cualquier error inesperado descarta el token y vuelve a la pantalla de login. Cerrar la ventana cierra la sesion.
+- **Pantallas**: login (contrasena y codigo TOTP); si la sesion es restringida, solo el cambio de contrasena; y la ventana principal con barra de sesion (usuario, cuenta atras, "Cerrar sesion" y "Cerrar todas mis sesiones") y cuatro pestanas:
+
+| Pestana | Que hace |
+|---|---|
+| Solicitudes | lista las pendientes, muestra el detalle y permite aprobar o rechazar (con motivo opcional), y liberar o terminar procesos en cuarentena; siempre con confirmacion |
+| Historico | consulta el log de auditoria con filtros (desde, regla, limite) y verifica la cadena de hashes |
+| Sistema | ejecuta `scan`, muestra la baseline y los hallazgos, inicializa la baseline (doble confirmacion, hay que escribir `BASELINE`), revisa y resuelve solicitudes inciertas |
+| Cuenta | estado real de la sesion, cambio de contrasena, reinicio del TOTP y cierre de sesion(es) |
+
+- **Pestana Cuenta**: "Actualizar estado" consulta al nucleo los plazos reales. "Cambiar contrasena" pide la actual, la nueva y su repeticion, explica la politica y, si sale bien, cierra todas las sesiones y vuelve al login. "Reiniciar TOTP" pide contrasena y codigo actuales y muestra el secreto nuevo **una sola vez**, en grupos de 4, como texto no seleccionable: sin QR, sin boton de copiar y nunca en el portapapeles. Hay que **teclearlo a mano** en la aplicacion de codigos y confirmar con el codigo que genera (3 intentos, 5 minutos en total). Si se cancela, se cierra el dialogo o vence el plazo, no cambia nada.
+- **Limites**: no hay refresco automatico (cada llamada autenticada renueva la inactividad, asi que la GUI no consulta sola); la cuenta atras de la barra es local y orientativa, la verdad la tiene el nucleo; la GUI no sustituye a `admin-alta`, `admin-reset` ni `admin-desbloquear`, que siguen siendo solo de root directo; y el secreto TOTP nuevo se anota a mano, sin copiar y pegar.
+
 ## Desarrollo
     python -m venv .venv && .venv\Scripts\activate   # en Linux: source .venv/bin/activate
     pip install -e .[dev]

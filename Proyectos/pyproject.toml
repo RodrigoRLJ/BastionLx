@@ -15,7 +15,7 @@ dev = ["pytest>=8"]
 # Sin [project.scripts]: el lanzador que genera no admite opciones del interprete. El script propio
 # lleva "#!python -I" y pip lo reescribe con la ruta del Python del venv conservando -I.
 [tool.setuptools]
-script-files = ["scripts/bastionlx"]
+script-files = ["scripts/bastionlx", "scripts/bastionlx-gui"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

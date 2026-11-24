@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=bastionlx
+GenericName=Administracion de seguridad
+Comment=Panel grafico de bastionlx para administradores
+Exec=/opt/bastionlx/bin/bastionlx-gui
+Icon=bastionlx
+Terminal=false
+Categories=System;Security;
+Keywords=bastionlx;seguridad;auditoria;
+StartupNotify=true
+StartupWMClass=Bastionlx

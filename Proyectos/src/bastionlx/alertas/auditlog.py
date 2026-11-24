@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import sys
+from collections import deque
 from datetime import datetime, timezone
 from typing import Callable
 
@@ -102,3 +103,69 @@ def verificar(ruta: str) -> tuple[bool, int | None, str | None]:
                 return False, n, "hash incorrecto"
             esperado = actual
     return True, None, None
+
+
+MAX_LINEA_LECTURA = 64 * 1024  # una linea mas larga se cuenta como ilegible (y no se guarda entera en memoria)
+_CAMPOS_TEXTO = ("regla", "severidad", "detalle")  # la huella es opcional ("" si falta)
+
+
+def _lineas_acotadas(f):
+    """Lineas en bruto de `f` (binario) leyendo como mucho MAX_LINEA_LECTURA+1 bytes cada vez; una linea mas
+    larga se descarta entera (se produce None en su lugar). Nunca carga el fichero ni una linea gigante."""
+    while True:
+        crudo = f.readline(MAX_LINEA_LECTURA + 1)
+        if not crudo:
+            return
+        if len(crudo) > MAX_LINEA_LECTURA and not crudo.endswith(b"\n"):
+            while True:
+                resto = f.readline(MAX_LINEA_LECTURA)
+                if not resto or resto.endswith(b"\n"):
+                    break
+            yield None
+        else:
+            yield crudo
+
+
+def _entrada_de(crudo: bytes | None):
+    """(entrada, instante_utc) de una linea del log, o None si no se puede interpretar. Sin verificar la cadena."""
+    if crudo is None:
+        return None
+    try:
+        e = json.loads(crudo.decode("utf-8"))
+        marca, h = e["marca"], e["hallazgo"]
+        previo, actual = e["hash_previo"], e["hash"]
+        if not (isinstance(marca, str) and isinstance(h, dict) and isinstance(previo, str)
+                and isinstance(actual, str) and isinstance(h.get("huella", ""), str) and all(isinstance(h.get(c), str) for c in _CAMPOS_TEXTO)):
+            return None
+        t = datetime.fromisoformat(marca)
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return None  # UnicodeDecodeError y JSONDecodeError son ValueError
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=timezone.utc)
+    return ({"marca": marca, "regla": h["regla"], "severidad": h["severidad"], "detalle": h["detalle"],
+             "huella": h.get("huella", ""), "hash": actual, "hash_previo": previo}, t)
+
+
+def leer_recientes(ruta: str, limite: int, desde: datetime | None = None,
+                   regla: str | None = None) -> tuple[list[dict], int]:
+    """(entradas, lineas_ilegibles): las ultimas `limite` entradas que cumplen los filtros, la mas reciente
+    primero. NO verifica la cadena (eso es verificar-auditoria) y tolera lineas ilegibles (solo las cuenta).
+    Lee en streaming y solo conserva `limite` coincidencias (deque con maxlen). `desde` es aware (UTC).
+    Lanza OSError si no se puede abrir o leer."""
+    ultimas: deque = deque(maxlen=limite)
+    ilegibles = 0
+    with open(ruta, "rb") as f:
+        for crudo in _lineas_acotadas(f):
+            if crudo is not None and not crudo.strip():
+                continue
+            r = _entrada_de(crudo)
+            if r is None:
+                ilegibles += 1
+                continue
+            entrada, t = r
+            if regla is not None and entrada["regla"] != regla:
+                continue
+            if desde is not None and t < desde:
+                continue
+            ultimas.append(entrada)
+    return list(reversed(ultimas)), ilegibles

@@ -7,12 +7,13 @@ sesion, y lo que no esta clasificado se niega. Rutas fijas (bastionlx.rutas).
 """
 import argparse
 import os
+import re
 import sqlite3
 import sys
 import time
 from datetime import datetime, timedelta, timezone
 
-from bastionlx import config, rutas
+from bastionlx import config, rutas, salida
 from bastionlx.alertas import auditlog
 from bastionlx.alertas.base import seleccionar
 from bastionlx.alertas.email import NotificadorEmail
@@ -34,13 +35,22 @@ SALIDA_FALLIDA = ejecutor.SALIDA_FALLIDA  # 7, solo aprobar: se ejecuto y termin
 SALIDA_INCIERTA = ejecutor.SALIDA_INCIERTA  # 8, solo aprobar: timeout o fallo durante la ejecucion
 
 ZONA_ADMIN = ("init-baseline", "scan", "show", "verificar-auditoria", "pendientes",
-              "ver", "aprobar", "rechazar", "resolver", "revisar", "liberar", "terminar")
+              "ver", "aprobar", "rechazar", "resolver", "revisar", "liberar", "terminar", "auditoria")
 ZONA_AUTH = ("login", "logout", "sesion", "cambiar-clave", "totp-reiniciar")  # admin con sudo (4.4); login no exige sesion
 SIN_PRIVILEGIOS = ("estado",)  # (y solicitar, que main atiende antes del parser) empleados, sin roles ni sesion
 ZONA_ROOT =("admin-alta", "admin-reset", "admin-desbloquear", "admin-estado")  # solo root directo
 REGLA_INTENTO = "INTENTO-NO-AUTORIZADO"
 REGLA_AUTORIZADO = "AUTORIZADO"
 REGLA_RECONCILIADA = "BASELINE-RECONCILIADA"
+
+# auditoria: limites del filtro y del texto
+LIMITE_AUDITORIA_DEFECTO, LIMITE_AUDITORIA_MIN, LIMITE_AUDITORIA_MAX = 100, 1, 1000
+MAX_DETALLE_AUDITORIA = 200  # el detalle de la salida de texto se sanea y se recorta a esto (en --json va entero)
+MAX_REGLA_AUDITORIA = 64
+TOPE_SHOW_JSON = 500  # elementos de cada lista de 'show baseline --json' (los totales son siempre los reales)
+MAX_TEXTO_SHOW_JSON = 500  # y caracteres de cada campo de texto largo (reglas sudoers)
+RE_REGLA_EVENTO = re.compile(r"[A-Z][A-Z0-9_]*(?:-[A-Z0-9_]+)*", re.ASCII)
+RE_FECHA_ISO = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:T[0-9]{2}:[0-9]{2}:[0-9]{2})?", re.ASCII)
 
 
 def _recolectar() -> dict:
@@ -229,8 +239,8 @@ def _reloj() -> float:
 
 
 def _entrada() -> auth_cmd.Entrada:
-    """getpass sobre /dev/tty y stdin; los tests inyectan una Entrada falsa."""
-    return auth_cmd.EntradaReal()
+    """getpass sobre /dev/tty y stdin (con plazo para el modo token); los tests inyectan una Entrada falsa."""
+    return auth_cmd.EntradaToken()
 
 
 def _uid_credenciales() -> int:
@@ -285,15 +295,17 @@ def _logout(args, cfg, admin) -> int:
 
 
 def _sesion(args, cfg, admin) -> int:
-    return _auth(cfg, lambda ctx: auth_cmd.sesion(ctx, admin, args.token_stdin, getattr(args, "puerta", None)))
+    return _auth(cfg, lambda ctx: auth_cmd.sesion(ctx, admin, args.token_stdin, getattr(args, "puerta", None),
+                                                  args.json))
 
 
 def _cambiar_clave(args, cfg, admin) -> int:
-    return _auth(cfg, lambda ctx: auth_cmd.cambiar_clave(ctx, admin, getattr(args, "puerta", None)))
+    return _auth(cfg, lambda ctx: auth_cmd.cambiar_clave(ctx, admin, getattr(args, "puerta", None), args.token_stdin))
 
 
 def _totp_reiniciar(args, cfg, admin) -> int:
-    return _auth(cfg, lambda ctx: auth_cmd.totp_reiniciar(ctx, admin, getattr(args, "puerta", None)))
+    return _auth(cfg, lambda ctx: auth_cmd.totp_reiniciar(ctx, admin, getattr(args, "puerta", None),
+                                                          args.token_stdin))
 
 
 def _admin_alta(args, cfg, admin) -> int:
@@ -342,8 +354,9 @@ def _sistema_procesos() -> cuarentena.Sistema:
     return cuarentena.Sistema()
 
 
-def _contener(cfg: config.Config, procesos: list[dict]) -> None:
-    """Cuarentena reactiva tras scan (solo con [cuarentena] activa = true)."""
+def _contener(cfg: config.Config, procesos: list[dict], imprimir: bool = True) -> dict:
+    """Cuarentena reactiva tras scan (solo con [cuarentena] activa = true). Devuelve el recuento; con
+    imprimir=False (scan --json) no escribe el resumen en stdout."""
     dep = _dependencias(cfg)
     try:
         cuenta = cuarentena.contener_scan(dep, _sistema_procesos(), procesos, cfg, os.getpid())
@@ -351,12 +364,16 @@ def _contener(cfg: config.Config, procesos: list[dict]) -> None:
         dep.sol.cerrar()
     for aviso in dep.avisos:
         print(f"Aviso: {aviso}", file=sys.stderr)
-    if any(cuenta.values()):
+    if imprimir and any(cuenta.values()):
         print(f"Cuarentena: {cuenta['suspendido']} suspendido(s), {cuenta['fallido']} fallido(s),"
               f" {cuenta['sin-auditar']} sin auditar, {cuenta['tope']} por encima del tope.")
+    return cuenta
 
 
 def _scan(args, cfg, admin) -> int:
+    """Con --json, stdout es un unico documento (hallazgos, errores, reconciliacion, cuarentena, codigo_salida);
+    los avisos siguen por stderr y el codigo de salida del proceso es el mismo que sin --json."""
+    como_json = args.json
     con = store.abrir(rutas.DB)
     baseline = store.ultima_baseline(con)
     if baseline is None:
@@ -376,9 +393,11 @@ def _scan(args, cfg, admin) -> int:
         snapshot_id = store.guardar_snapshot(con, "scan", estado)
         store.guardar_hallazgos(con, snapshot_id, hallazgos)
         for h in hallazgos:  # ya vienen ordenados por severidad
-            print(f"[{h['severidad']}] {h['regla']}: {h['detalle']}")
+            if not como_json:
+                print(f"[{h['severidad']}] {h['regla']}: {h['detalle']}")
         # lo autorizado se audita (no se notifica); la reconciliacion tambien
         extra = [_entrada_autorizado(h) for h in hallazgos if "autorizado" in h]
+        reconciliada = None
         if comp.usados and estado["usuarios"].get("errores"):
             print("Aviso: lectura de usuarios incompleta: no se reconcilia la baseline ni se consumen efectos.",
                   file=sys.stderr)
@@ -389,36 +408,91 @@ def _scan(args, cfg, admin) -> int:
             for i in comp.usados:
                 sol.consumir_efecto(i)
             ids = ", ".join(f"#{i}" for i in comp.usados)
-            print(f"Baseline reconciliada parcialmente (solicitudes {ids}): {claves}")
+            if not como_json:
+                print(f"Baseline reconciliada parcialmente (solicitudes {ids}): {claves}")
+            reconciliada = {"solicitudes": list(comp.usados), "claves": claves}
             extra.append({"severidad": motor.NORMAL, "regla": REGLA_RECONCILIADA,
                           "huella": f"{REGLA_RECONCILIADA}:{nuevo}:{ids}",
                           "detalle": f"baseline {nuevo} reconciliada por las solicitudes {ids}; claves: {claves}"})
     finally:
         sol.cerrar()
     auditado = _alertar(con, hallazgos, cfg, extra)
+    cuenta = None
     if cfg.cuarentena_activa:  # no altera el codigo de salida
-        _contener(cfg, estado["procesos"].get("procesos", []))
+        cuenta = _contener(cfg, estado["procesos"].get("procesos", []), imprimir=not como_json)
     severidades = {h["severidad"] for h in hallazgos}
-    if errores:
-        print("Verificacion incompleta: " + "; ".join(errores))
-    elif not hallazgos:
-        print("Sin desviaciones.")
+    if not como_json:
+        if errores:
+            print("Verificacion incompleta: " + "; ".join(errores))
+        elif not hallazgos:
+            print("Sin desviaciones.")
     if motor.CRITICO in severidades:  # el aviso de auditoria ya se imprimio por stderr en _alertar
-        return SALIDA_CRITICO
-    if not auditado:
-        return SALIDA_AUDITORIA_FALLIDA
-    if errores:
-        return SALIDA_INCOMPLETA
-    if motor.SOSPECHOSO in severidades:
-        return SALIDA_SOSPECHOSO
-    return 0
+        codigo = SALIDA_CRITICO
+    elif not auditado:
+        codigo = SALIDA_AUDITORIA_FALLIDA
+    elif errores:
+        codigo = SALIDA_INCOMPLETA
+    elif motor.SOSPECHOSO in severidades:
+        codigo = SALIDA_SOSPECHOSO
+    else:
+        codigo = 0
+    if como_json:
+        salida.emitir_json({
+            "hallazgos": [{"regla": h["regla"], "severidad": h["severidad"], "detalle": h["detalle"],
+                           "huella": h["huella"], "autorizado": h.get("autorizado")} for h in hallazgos],
+            "errores": list(errores),
+            "reconciliada": reconciliada,
+            "cuarentena": None if cuenta is None else {
+                "suspendidos": cuenta["suspendido"], "fallidos": cuenta["fallido"],
+                "sin_auditar": cuenta["sin-auditar"], "sobre_el_tope": cuenta["tope"]},
+            "auditado": auditado,
+            "codigo_salida": codigo,
+        })
+    return codigo
 
 
-def _show_baseline(con) -> int:
+def _tope(lista, campos: dict) -> list[dict]:
+    """Hasta TOPE_SHOW_JSON elementos de `lista` con los campos de `campos` (nombre -> maximo de caracteres o
+    None si no es texto largo). Nunca incluye lineas de comandos ni gecos: solo lo necesario para listar."""
+    salida_ = []
+    for e in lista[:TOPE_SHOW_JSON]:
+        fila = {}
+        for k, maximo in campos.items():
+            v = e.get(k) if isinstance(e, dict) else None
+            fila[k] = v[:maximo] if maximo and isinstance(v, str) else v
+        salida_.append(fila)
+    return salida_
+
+
+def _show_baseline_json(baseline: dict) -> None:
+    u, s, p = baseline.get("usuarios", {}), baseline.get("sudoers", {}), baseline.get("procesos", {})
+    usuarios_, grupos_ = u.get("usuarios", []), u.get("grupos", [])
+    reglas_, procesos_ = s.get("reglas", []), p.get("procesos", [])
+    salida.emitir_json({
+        "que": "baseline",
+        "usuarios": len(usuarios_),
+        "grupos": len(grupos_),
+        "reglas_sudoers": len(reglas_),
+        "procesos": len(procesos_),
+        "permisos_shadow": u.get("shadow", {}).get("permisos", "desconocidos"),
+        "tope_lista": TOPE_SHOW_JSON,
+        "truncado": any(len(x) > TOPE_SHOW_JSON for x in (usuarios_, grupos_, reglas_, procesos_)),
+        "lista_usuarios": _tope(usuarios_, {"nombre": 64, "uid": None, "gid": None, "home": 200, "shell": 200}),
+        "lista_grupos": _tope(grupos_, {"nombre": 64, "gid": None, "miembros": None}),
+        "lista_reglas_sudoers": _tope(reglas_, {"fichero": 200, "regla": MAX_TEXTO_SHOW_JSON,
+                                                "nopasswd": None, "all": None}),
+        "lista_procesos": _tope(procesos_, {"pid": None, "nombre": 64, "usuario": 64, "exe": 200}),
+    })
+
+
+def _show_baseline(con, como_json: bool = False) -> int:
     baseline = store.ultima_baseline(con)
     if baseline is None:
         print("No hay baseline: ejecuta 'init-baseline' primero.", file=sys.stderr)
         return 1
+    if como_json:
+        _show_baseline_json(baseline)
+        return 0
     u, s, p = baseline.get("usuarios", {}), baseline.get("sudoers", {}), baseline.get("procesos", {})
     print(f"Usuarios: {len(u.get('usuarios', []))}")
     print(f"Grupos: {len(u.get('grupos', []))}")
@@ -432,8 +506,12 @@ def _show_baseline(con) -> int:
 def _show(args, cfg, admin) -> int:
     con = store.abrir(rutas.DB)
     if args.que == "baseline":
-        return _show_baseline(con)
+        return _show_baseline(con, args.json)
     filas = store.listar_hallazgos(con, args.limite)
+    if args.json:
+        salida.emitir_json({"que": "hallazgos", "hallazgos": [
+            {"id": f[0], "severidad": f[1], "regla": f[2], "detalle": f[3], "huella": f[4]} for f in filas]})
+        return 0
     for f in filas:
         print(f"[{f[1]}] #{f[0]} {f[2]}: {f[3]}")
     if not filas:
@@ -452,10 +530,37 @@ def _verificar_auditoria(args, cfg, admin) -> int:
         print(f"No se pudo leer el log de auditoria {ruta}: {e.strerror or e}", file=sys.stderr)
         return 1
     if ok:
-        print("Cadena de auditoria integra.")
+        if args.json:
+            salida.emitir_json({"integra": True, "linea": None, "motivo": None, "codigo_salida": 0})
+        else:
+            print("Cadena de auditoria integra.")
         return 0
     print(f"Cadena de auditoria rota en la linea {linea}: {motivo}", file=sys.stderr)
+    if args.json:  # una cadena rota es un resultado, no un error de uso: el JSON va a stdout y el codigo es 5
+        salida.emitir_json({"integra": False, "linea": linea, "motivo": motivo, "codigo_salida": SALIDA_AUDITORIA_ROTA})
     return SALIDA_AUDITORIA_ROTA
+
+
+def _auditoria(args, cfg, admin) -> int:
+    """Ultimas entradas del log de auditoria, la mas reciente primero. Solo lectura y sin verificar la cadena
+    (eso es verificar-auditoria); no se audita su uso, como el resto de las lecturas (show, verificar-auditoria,
+    admin-estado). Si el log no existe o no se puede leer, se niega con un mensaje generico y codigo 1."""
+    try:
+        entradas, ilegibles = auditlog.leer_recientes(rutas.LOG, args.limite, args.desde, args.regla)
+    except (OSError, ValueError):
+        print("Error: no se pudo leer el log de auditoria", file=sys.stderr)
+        return 1
+    if args.json:
+        salida.emitir_json({"entradas": entradas, "devueltas": len(entradas), "lineas_ilegibles": ilegibles})
+        return 0
+    for e in entradas:
+        print(f"{buzon.sanear(e['marca'], 40)}  {buzon.sanear(e['regla'], MAX_REGLA_AUDITORIA)}"
+              f"  [{buzon.sanear(e['severidad'], 20)}]  {buzon.sanear(e['detalle'], MAX_DETALLE_AUDITORIA)}")
+    if not entradas:
+        print("Sin entradas.")
+    if ilegibles:
+        print(f"Aviso: {ilegibles} linea(s) ilegible(s) ignorada(s) en el log de auditoria", file=sys.stderr)
+    return 0
 
 
 def _grupo_admin_legible() -> str:
@@ -497,8 +602,41 @@ def _pendientes(args, cfg, admin) -> int:
     for aviso in res.avisos:
         print(f"Aviso: {aviso}", file=sys.stderr)
     _alertar(store.abrir(rutas.DB), res.hallazgos, cfg)
+    if args.json:  # Ingeridas/Descartadas pasan a campos del documento
+        salida.emitir_json({
+            "ingeridas": len(res.ingeridas),
+            "descartadas": sum(res.descartes.values()),
+            "motivos_descarte": dict(sorted(res.descartes.items())),
+            "pendientes": [_solicitud_json(s) for s in res.pendientes],
+        })
+        return 0
     print(buzon.formatear(res))
     return 0
+
+
+def _solicitud_json(s: dict) -> dict:
+    """Una solicitud para --json: las mismas claves siempre (null / [] si no aplican), tipo operacion o proceso.
+    Los textos van sin sanear (el JSON los escapa); el cliente debe mostrarlos como texto, nunca interpretarlos."""
+    es_proceso = s["tipo"] == "proceso"
+    r = None if es_proceso else catalogo.resumen(s["argv"])
+    d = (s["efecto"] or {}).get("proceso") or {} if es_proceso else None
+    return {
+        "id": s["id"],
+        "tipo": s["tipo"],
+        "solicitante": s["solicitante_nombre"],
+        "uid": s["solicitante_uid"],
+        "severidad": s["severidad"],
+        "estado": s["estado"],
+        "creada": s["creada"],
+        "operacion": r["operacion"] if r else None,
+        "objetivo": r["objetivo"] if r else None,
+        "grupos": list(r["grupos"]) if r else [],
+        "argv": list(s["argv"]) if s["argv"] is not None else None,
+        "hash_argv": s["hash_argv"] or None,
+        "proceso": None if d is None else {k: d.get(k) for k in ("pid", "nombre", "exe", "usuario", "regla", "cmdline")},
+        "hash_proceso": cuarentena.hash_solicitud(s) if es_proceso else None,
+        "resultado": s["resultado"],
+    }
 
 
 # --- decisiones del admin sobre solicitudes ------------------------------------------------------
@@ -539,10 +677,14 @@ def _dependencias(cfg: config.Config) -> ejecutor.Dependencias:
                                  avisos=res.avisos)
 
 
-def _informar(dep: ejecutor.Dependencias, r: ejecutor.Resultado) -> int:
+def _informar(dep: ejecutor.Dependencias, r: ejecutor.Resultado, documento: dict | None = None) -> int:
+    """Muestra el resultado. Con `documento` (--json) y codigo 0, stdout es solo ese documento JSON; un error
+    sale igual que sin --json (stderr, stdout vacio)."""
     for aviso in dep.avisos:
         print(f"Aviso: {aviso}", file=sys.stderr)
-    if r.codigo == ejecutor.SALIDA_ERROR:
+    if r.codigo == 0 and documento is not None:
+        salida.emitir_json(documento)
+    elif r.codigo == ejecutor.SALIDA_ERROR:
         print(f"Error: {r.mensaje}", file=sys.stderr)
     else:
         print(r.mensaje, file=sys.stdout if r.codigo == 0 else sys.stderr)
@@ -576,8 +718,9 @@ def _ver(args, cfg, admin) -> int:
     s = dep.sol.obtener(args.id)
     if s is None:
         return _informar(dep, ejecutor.Resultado(1, f"no existe la solicitud #{args.id}"))
+    documento = _solicitud_json(s) if args.json else None
     if s["tipo"] == "proceso":
-        return _informar(dep, ejecutor.Resultado(0, _ver_proceso(s)))
+        return _informar(dep, ejecutor.Resultado(0, _ver_proceso(s)), documento)
     r = catalogo.resumen(s["argv"])
     lineas = [
         f"id:          {s['id']}",
@@ -592,7 +735,7 @@ def _ver(args, cfg, admin) -> int:
         f"argv:        {buzon.argv_completo(s['argv'])}",
         f"hash_argv:   {s['hash_argv'] or '-'}",
     ]
-    return _informar(dep, ejecutor.Resultado(0, "\n".join(lineas)))
+    return _informar(dep, ejecutor.Resultado(0, "\n".join(lineas)), documento)
 
 
 def _aprobar(args, cfg, admin) -> int:
@@ -643,6 +786,31 @@ def _id(texto: str) -> int:
     if not (texto.isascii() and texto.isdigit()) or int(texto) == 0:
         raise argparse.ArgumentTypeError(f"id no valido: {texto!r}")
     return int(texto)
+
+
+def _limite_auditoria(texto: str) -> int:
+    if not (texto.isascii() and texto.isdigit()) or len(texto) > 6 or not (
+            LIMITE_AUDITORIA_MIN <= int(texto) <= LIMITE_AUDITORIA_MAX):
+        raise argparse.ArgumentTypeError(
+            f"--limite debe ser un entero entre {LIMITE_AUDITORIA_MIN} y {LIMITE_AUDITORIA_MAX}")
+    return int(texto)
+
+
+def _fecha_desde(texto: str) -> datetime:
+    """AAAA-MM-DD o AAAA-MM-DDTHH:MM:SS (ISO 8601, UTC) como datetime con zona."""
+    error = argparse.ArgumentTypeError("--desde debe ser una fecha ISO 8601 UTC: AAAA-MM-DD o AAAA-MM-DDTHH:MM:SS")
+    if not RE_FECHA_ISO.fullmatch(texto):
+        raise error
+    try:
+        return datetime.fromisoformat(texto).replace(tzinfo=timezone.utc)
+    except ValueError:
+        raise error from None
+
+
+def _regla_evento(texto: str) -> str:
+    if len(texto) > MAX_REGLA_AUDITORIA or not RE_REGLA_EVENTO.fullmatch(texto):
+        raise argparse.ArgumentTypeError("--regla debe ser un nombre de evento (MAYUSCULAS, digitos y guiones)")
+    return texto
 
 
 def _subcomandos(parser: argparse.ArgumentParser) -> dict:
@@ -702,9 +870,21 @@ def _crear_parser() -> _Parser:
     p_estado = sub.add_parser("admin-estado", help="(root directo) estado de las credenciales y bloqueos")
     p_estado.add_argument("usuario", nargs="?", default=None)
     p_estado.set_defaults(fn=_admin_estado)
+    p_aud = sub.add_parser("auditoria", help="(admin) ultimas entradas del log de auditoria (mas recientes primero)")
+    p_aud.add_argument("--desde", type=_fecha_desde, default=None, metavar="FECHA",
+                       help="solo desde esta fecha ISO 8601 UTC (AAAA-MM-DD o AAAA-MM-DDTHH:MM:SS)")
+    p_aud.add_argument("--regla", type=_regla_evento, default=None, metavar="EVENTO",
+                       help="solo entradas de esta regla (igualdad exacta, p. ej. LOGIN-FALLIDO)")
+    p_aud.add_argument("--limite", type=_limite_auditoria, default=LIMITE_AUDITORIA_DEFECTO, metavar="N",
+                       help=f"maximo de entradas ({LIMITE_AUDITORIA_MIN} a {LIMITE_AUDITORIA_MAX}, por defecto"
+                            f" {LIMITE_AUDITORIA_DEFECTO})")
+    p_aud.set_defaults(fn=_auditoria)
     for nombre, fn in (("login", _login), ("logout", _logout), ("sesion", _sesion),
                        ("cambiar-clave", _cambiar_clave), ("totp-reiniciar", _totp_reiniciar)):
         sub.choices[nombre].set_defaults(fn=fn)
+    for nombre in ("pendientes", "ver", "sesion", "show", "verificar-auditoria", "scan", "auditoria"):
+        sub.choices[nombre].add_argument("--json", action="store_true",
+                                         help="salida en un unico documento JSON (ver docs/formato-json.md)")
     for nombre in autenticador.CON_SESION:  # modo token (2.9) en todos los comandos con sesion que no piden contrasenas
         if nombre not in autenticador.SIN_TOKEN:
             sub.choices[nombre].add_argument("--token-stdin", action="store_true",

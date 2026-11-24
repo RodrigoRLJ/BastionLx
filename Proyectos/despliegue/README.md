@@ -6,9 +6,11 @@ el resto de empleados no tienen ningun permiso y solo piden cambios por el buzon
 
 ## Requisitos antes de empezar
 1. **Snapshot de la VM.** Es la unica reversion completa de la migracion (borrar la cuenta `bastionlx` no se deshace sola).
-2. **Segunda sesion de admin abierta con `sudo -i`** (usuario `kali`) mientras dura el despliegue. Una sesion root
-   directa (`su -`, login como root) sirve para rescatar el sistema, pero **no vale como admin de bastionlx**: la herramienta
-   exige que el comando venga de `sudo` (variable `SUDO_UID`) y que el usuario real este en el grupo `bastionlx`.
+2. **Segunda sesion abierta mientras dura el despliegue**: una de admin con `sudo` (usuario `kali`) y una consola de root
+   directo (`su -`, `sudo su -` o la consola de la VM). Para los comandos de administracion (`scan`, `aprobar`...) la herramienta
+   exige que vengan de `sudo` (variable `SUDO_UID`), que el usuario real este en el grupo `bastionlx` y que tenga sesion
+   (`login`); root directo no vale ahi. Al reves, `admin-alta`, `admin-reset`, `admin-desbloquear` y `admin-estado` solo
+   valen desde root directo (sin variables `SUDO_*`: `sudo -i` se rechaza).
 3. Red para `pip` (instala `psutil` y construye con `setuptools`).
 4. El repo en la VM y los guiones ejecutables (si no lo son: `chmod +x despliegue/*.sh`, o lanzalos con `sudo bash ...`).
 
@@ -44,6 +46,12 @@ No contiene secretos y nunca imprime el contenido de `env`.
 - Comprueba con `head -1 /opt/bastionlx/bin/bastionlx` que el entrypoint lleva `-I` y lo muestra; si no, falla. A mano: `head -1 /opt/bastionlx/bin/bastionlx` debe dar `#!/opt/bastionlx/bin/python3 -I`.
 - Cuando todo funcione, borra las copias antiguas: `sudo rm -rf /opt/bastionlx.previo-FECHA`.
 - Instala `bastionlx-env` en `/opt/bastionlx/bin/bastionlx-env` (root:root 755).
+- Desde la Fase 5 pip instala tambien el lanzador de la GUI, `/opt/bastionlx/bin/bastionlx-gui` (otro script-file de `pyproject.toml`), y el guion le reescribe el shebang igual que al otro (`#!/opt/bastionlx/bin/python3 -I`) y comprueba los dos. La GUI se lanza como usuario admin (nunca como root), necesita `python3-tk` y una pantalla, y solo usa `sudo -n -- /opt/bastionlx/bin/bastionlx-env SUBCOMANDO ...`, que ya cubre la regla de `sudoers-bastionlx.example`: no hace falta ampliarla.
+- Lanzador de escritorio (bloque 5.7): copia `bastionlx-gui.desktop` a `/usr/share/applications/bastionlx-gui.desktop` y `bastionlx.svg` a `/usr/share/icons/hicolor/scalable/apps/bastionlx.svg` (los dos `root:root` 644, solo si faltan o difieren; con `--dry-run` solo muestra lo que haria). Despues, solo si existen esos programas y sin que su fallo aborte la instalacion, ejecuta `update-desktop-database /usr/share/applications` y `gtk-update-icon-cache -f -t /usr/share/icons/hicolor`; si existe `desktop-file-validate`, valida antes el `.desktop` (solo avisa). No ejecuta la GUI. La entrada `Exec` es la ruta absoluta `/opt/bastionlx/bin/bastionlx-gui`, sin shell ni argumentos.
+  - La GUI aparece en el menu de aplicaciones como "bastionlx" (categorias Sistema y Seguridad). Para tenerla tambien en el escritorio: `cp /usr/share/applications/bastionlx-gui.desktop ~/Desktop/` y, si el gestor de archivos lo pide, marcarlo como de confianza (clic derecho, "Permitir lanzar" o `gio set ~/Desktop/bastionlx-gui.desktop metadata::trusted true`).
+  - Al lanzarla desde el menu no hay terminal: si falla el arranque (por ejemplo, ejecutada como root), el mensaje sale ademas en una ventana de aviso.
+  - Quitarlo: ver la tabla de abajo (`rm` de los dos ficheros y refrescar las cachas).
+- El mensaje final recuerda que `init-baseline` exige sesion: primero `admin-alta`, luego iniciar sesion y despues `init-baseline` (por CLI o desde la GUI, pestana Sistema).
 
 ### bastionlx-env
 Envoltorio de shell: comprueba que `/etc/bastionlx/env` es `root:root` 600 (si no, aborta con un error claro), lo carga con `set -a` y `.`, y hace `exec /opt/bastionlx/bin/bastionlx "$@"`. Nunca imprime el contenido. Asi el correo funciona bajo `sudo` **sin `SETENV` ni `env_keep`**:
@@ -66,8 +74,8 @@ El programa vive en `/opt/bastionlx/bin`, que no esta en el `PATH` ni en el `sec
 - Admin con correo: `sudo /opt/bastionlx/bin/bastionlx-env scan` (o cualquier otro subcomando de administracion).
 - Admin sin correo: `sudo /opt/bastionlx/bin/bastionlx ...`.
 
-## Sudoers: no hace falta ninguna regla
-**Este despliegue no crea ningun fichero de sudoers.** Los admins ya tienen `sudo` por su grupo (en Kali, `kali` tiene `sudo ALL`); bastionlx decide por si mismo quien es admin (grupo `bastionlx`, `SUDO_UID`, `getgrouplist`). El resto de empleados no necesitan sudo.
+## Sudoers
+**`02-instalar.sh` no crea ningun fichero de sudoers.** Con el despliegue de las Fases 1 a 3 los admins ya tenian `sudo` por su grupo (en Kali, `kali` tiene `sudo ALL`) y no hacia falta ninguna regla; bastionlx decide por si mismo quien es admin (grupo `bastionlx`, `SUDO_UID`, `getgrouplist`). El resto de empleados no necesitan sudo. Desde la Fase 4 hay una regla opcional y restringida, que se instala aparte con `03-instalar-sudoers.sh` (ver mas abajo) despues de dar de alta al admin y probar el login.
 
 ## Que se puede deshacer y como
 | Paso | Reversible | Como |
@@ -78,15 +86,16 @@ El programa vive en `/opt/bastionlx/bin`, que no esta en el `PATH` ni en el `sec
 | 01 c) `groupadd` y 01 d) `usermod -aG` | Si | `groupdel bastionlx`; `gpasswd -d USUARIO bastionlx` |
 | 02 directorios y configuracion | Si | `rmdir` (los vacios) y borrar `config.toml` si lo creo el guion |
 | 02 programa | Si | `rm -rf /opt/bastionlx` y devolver `/opt/bastionlx.previo-FECHA` a `/opt/bastionlx` (la copia antigua no tiene los bloques nuevos) |
+| 02 lanzador de escritorio (`.desktop` e icono) | Si | `sudo rm /usr/share/applications/bastionlx-gui.desktop /usr/share/icons/hicolor/scalable/apps/bastionlx.svg`, luego `sudo update-desktop-database /usr/share/applications` y `sudo gtk-update-icon-cache -f -t /usr/share/icons/hicolor` (si existen), y borrar la copia del escritorio `~/Desktop/bastionlx-gui.desktop` si se hizo |
 | `fstab-noexec` | Si | `mount -o remount,exec,suid,dev /tmp` o quitar las lineas y reiniciar |
 
 Lo mas seguro es el snapshot previo.
 
 ## Advertencias de seguridad
 - **Nunca `SETENV` ni `env_keep` para quien no sea admin.** Con `SETENV` un usuario podria inyectar variables en un proceso root. El entrypoint usa Python `-I` como defensa en profundidad (ignora `PYTHONPATH`, el directorio actual y los paquetes del usuario), pero la defensa principal es no dar `SETENV` a nadie. `bastionlx-env` hace innecesario `SETENV` incluso para los admins.
-- **La sesion root directa no sirve como admin** (`su -`, login como root): falta `SUDO_UID` y bastionlx la rechaza. Usa `sudo -i` desde tu cuenta.
+- **La sesion root directa no sirve para los comandos de administracion** (`scan`, `aprobar`...): falta `SUDO_UID` y bastionlx la rechaza; usa `sudo` desde tu cuenta de admin. Solo `admin-alta`, `admin-reset`, `admin-desbloquear` y `admin-estado` se lanzan desde root directo (y se rechazan con `sudo`, incluido `sudo -i`). Limite conocido: `sudo su -` puede aparentar root directo a quien tenga `sudo` general.
 - `SUDO_UID` es falsificable por quien ya tiene `sudo ALL`: limite aceptado (quien tiene root puede hacer cualquier cosa).
-- Los admins son la raiz de confianza. Mantenlos pocos, con cuenta individual y contrasena fuerte; la Fase 4 anadira su TOTP.
+- Los admins son la raiz de confianza. Mantenlos pocos, con cuenta individual y contrasena fuerte; desde la Fase 4 se autentican ademas con contrasena propia y TOTP.
 - Un usuario con `sudo` que **no** este en el grupo `bastionlx` es rechazado y deja un `INTENTO-NO-AUTORIZADO`.
 - No guardes la clave SMTP en el repo, en `config.toml` (se rechaza) ni en la linea de comandos. Solo en `/etc/bastionlx/env` (root, 600).
 - `noexec` en `/tmp` no sustituye a la cuarentena (que es reactiva); es prevencion complementaria. Aplicalo al final.

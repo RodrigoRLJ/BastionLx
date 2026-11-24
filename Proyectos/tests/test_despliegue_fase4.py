@@ -272,10 +272,8 @@ def test_opciones_del_modo_token_son_las_del_parser():
     subs = cli._subcomandos(cli._crear_parser())
     assert "--token" in subs["login"]._option_string_actions
     assert "--todas" in subs["logout"]._option_string_actions
-    for nombre in ("sesion", "logout"):
+    for nombre in ("sesion", "logout", "cambiar-clave", "totp-reiniciar"):  # los dos ultimos, desde la Fase 5 (5.1)
         assert "--token-stdin" in subs[nombre]._option_string_actions
-    for nombre in ("cambiar-clave", "totp-reiniciar"):
-        assert "--token-stdin" not in subs[nombre]._option_string_actions
 
 
 # --- contenido de los README y del plan ---------------------------------------------------------------
@@ -311,3 +309,20 @@ def test_plan_estado_y_resultado():
         assert (RAIZ / "src" / "bastionlx" / "bastionado" / f).is_file(), f
         assert f in res, f
     assert "test_despliegue_fase4.py" in res
+
+
+# --- bloque 5.7: el lanzador de escritorio no toca sudoers ni el orden de la Fase 4 ---------------------
+
+def test_57_la_regla_de_sudoers_y_el_instalador_no_cambian_con_el_lanzador():
+    reglas = [l.strip() for l in _t(SUDOERS).splitlines() if l.strip() and not l.lstrip().startswith("#")]
+    assert reglas == [REGLA] and "bastionlx-gui" not in _t(SUDOERS)
+    c = _codigo(S02)
+    assert "visudo" not in c and "/etc/sudoers" not in c
+    assert not re.search(r"(chmod|chown)[^\n]*(DIR_AUTH|/etc/bastionlx/auth)", c)
+
+
+def test_57_readme_desp_explica_como_quitar_el_lanzador():
+    s = _t(README_DESP)
+    fila = next(l for l in s.splitlines() if l.startswith("| 02 lanzador de escritorio"))
+    assert "/usr/share/applications/bastionlx-gui.desktop" in fila and "bastionlx.svg" in fila
+    assert "update-desktop-database" in fila and "gtk-update-icon-cache" in fila

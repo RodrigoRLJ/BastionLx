@@ -8,6 +8,7 @@
 #
 # Es idempotente: los directorios y ficheros se comprueban y solo se tocan si difieren. El programa se
 # reinstala siempre desde cero; el /opt/bastionlx anterior se aparta (no se borra) a /opt/bastionlx.previo-FECHA.
+# Desde el bloque 5.7 instala tambien el lanzador de escritorio de la GUI (.desktop e icono SVG, root:root 644).
 set -eu
 set -o pipefail
 
@@ -61,11 +62,12 @@ directorio() {
 }
 
 # --- comprobaciones previas ---------------------------------------------------------------------
-for orden in python3 install stat mktemp head grep cp; do
+for orden in python3 install stat mktemp head grep cp cmp; do
     command -v "$orden" >/dev/null 2>&1 || { echo "error: falta el comando $orden" >&2; exit 1; }
 done
-for f in pyproject.toml README.md scripts/bastionlx src/bastionlx/__main__.py \
-         despliegue/bastionlx-env despliegue/config.toml.example; do
+for f in pyproject.toml README.md scripts/bastionlx scripts/bastionlx-gui src/bastionlx/__main__.py \
+         src/bastionlx/gui/app.py despliegue/bastionlx-env despliegue/config.toml.example \
+         despliegue/bastionlx-gui.desktop despliegue/bastionlx.svg; do
     [ -e "$PROYECTO/$f" ] || { echo "error: falta $PROYECTO/$f" >&2; exit 1; }
 done
 [ "$DRY" -eq 1 ] && echo "== MODO --dry-run: no se cambia nada =="
@@ -162,22 +164,26 @@ ejecutar chmod -R go-w "$DESTINO"
 # pip sustituye la primera linea de los script-files por "#!<python del venv>" y descarta los argumentos
 # del shebang (el -I de "#!python -I"), asi que se reescribe aqui para recuperar el modo aislado.
 SHEBANG="#!$DESTINO/bin/python3 -I"
-if [ "$DRY" -eq 1 ]; then
-    echo "[dry-run] sed -i '1s|.*|$SHEBANG|' $DESTINO/bin/bastionlx   (solo si la primera linea empieza por #! y es distinta)"
-else
-    ACTUAL=$(head -1 "$DESTINO/bin/bastionlx")
-    case "$ACTUAL" in
-        "#!"*) ;;
-        *) echo "error: $DESTINO/bin/bastionlx no empieza por #!, no se puede reescribir el shebang" >&2; exit 1 ;;
-    esac
-    if [ "$ACTUAL" = "$SHEBANG" ]; then
-        echo "shebang ya correcto: $SHEBANG (no se hace nada)"
+# Los dos lanzadores (CLI y GUI) los instala pip como script-files de pyproject.toml y se tratan igual.
+LANZADORES="bastionlx bastionlx-gui"
+for LANZADOR in $LANZADORES; do
+    if [ "$DRY" -eq 1 ]; then
+        echo "[dry-run] sed -i '1s|.*|$SHEBANG|' $DESTINO/bin/$LANZADOR   (solo si la primera linea empieza por #! y es distinta)"
     else
-        echo "+ reescribiendo shebang: $ACTUAL -> $SHEBANG"
-        sed -i "1s|.*|$SHEBANG|" "$DESTINO/bin/bastionlx" \
-            || { echo "error: no se pudo reescribir la primera linea de $DESTINO/bin/bastionlx" >&2; exit 1; }
+        ACTUAL=$(head -1 "$DESTINO/bin/$LANZADOR")
+        case "$ACTUAL" in
+            "#!"*) ;;
+            *) echo "error: $DESTINO/bin/$LANZADOR no empieza por #!, no se puede reescribir el shebang" >&2; exit 1 ;;
+        esac
+        if [ "$ACTUAL" = "$SHEBANG" ]; then
+            echo "shebang ya correcto en $LANZADOR: $SHEBANG (no se hace nada)"
+        else
+            echo "+ reescribiendo shebang de $LANZADOR: $ACTUAL -> $SHEBANG"
+            sed -i "1s|.*|$SHEBANG|" "$DESTINO/bin/$LANZADOR" \
+                || { echo "error: no se pudo reescribir la primera linea de $DESTINO/bin/$LANZADOR" >&2; exit 1; }
+        fi
     fi
-fi
+done
 
 # --- envoltorio ---------------------------------------------------------------------------------
 echo
@@ -188,24 +194,83 @@ ejecutar install -m 755 -o root -g root "$DESPLIEGUE/bastionlx-env" "$DESTINO/bi
 echo
 echo "== Comprobacion del entrypoint =="
 if [ "$DRY" -eq 1 ]; then
-    echo "[dry-run] head -1 $DESTINO/bin/bastionlx   (debe llevar -I)"
+    echo "[dry-run] head -1 de $LANZADORES en $DESTINO/bin   (deben llevar -I)"
 else
-    PRIMERA=$(head -1 "$DESTINO/bin/bastionlx")
-    echo "$PRIMERA"
-    case "$PRIMERA" in
-        "#!"*" -I"|"#!"*" -I "*) echo "OK: la primera linea lleva -I (modo aislado)" ;;
-        *) echo "error: la primera linea de $DESTINO/bin/bastionlx no lleva -I" >&2; exit 1 ;;
-    esac
+    for LANZADOR in $LANZADORES; do
+        PRIMERA=$(head -1 "$DESTINO/bin/$LANZADOR")
+        echo "$PRIMERA"
+        case "$PRIMERA" in
+            "#!"*" -I"|"#!"*" -I "*) echo "OK: la primera linea de $LANZADOR lleva -I (modo aislado)" ;;
+            *) echo "error: la primera linea de $DESTINO/bin/$LANZADOR no lleva -I" >&2; exit 1 ;;
+        esac
+        [ -x "$DESTINO/bin/$LANZADOR" ] || { echo "error: $DESTINO/bin/$LANZADOR no es ejecutable" >&2; exit 1; }
+    done
     "$DESTINO/bin/bastionlx" --help >/dev/null
     echo "OK: bastionlx --help funciona"
+    # bastionlx-gui no se ejecuta aqui: necesita pantalla y un usuario admin (no root)
+fi
+
+# --- lanzador de escritorio (menu de aplicaciones) ----------------------------------------------
+# Entrada .desktop e icono SVG, ambos root:root 644. Solo se copian si faltan o difieren. Nada de esto ejecuta
+# la GUI; las cachas se refrescan solo si los programas existen y su fallo no aborta la instalacion.
+echo
+echo "== Lanzador de escritorio (menu de aplicaciones) =="
+LANZADOR_CAMBIADO=0
+
+fichero_publico() {
+    local origen=$1 destino=$2
+    if [ -f "$destino" ] && [ ! -L "$destino" ] && cmp -s "$origen" "$destino" \
+            && [ "$(estado_de "$destino")" = "root:root 644" ]; then
+        echo "= $destino ya esta instalado (root:root 644, mismo contenido)"
+    else
+        ejecutar install -m 644 -o root -g root "$origen" "$destino"
+        LANZADOR_CAMBIADO=1
+    fi
+}
+
+for d in /usr/share/applications /usr/share/icons/hicolor/scalable/apps; do
+    [ -d "$d" ] || ejecutar install -d -m 755 -o root -g root "$d"
+done
+
+if command -v desktop-file-validate >/dev/null 2>&1; then
+    desktop-file-validate "$DESPLIEGUE/bastionlx-gui.desktop" \
+        && echo "OK: bastionlx-gui.desktop es valido (desktop-file-validate)" \
+        || echo "aviso: desktop-file-validate no da por valido bastionlx-gui.desktop (no se aborta)" >&2
+else
+    echo "= desktop-file-validate no esta instalado: no se valida el .desktop (opcional)"
+fi
+
+fichero_publico "$DESPLIEGUE/bastionlx-gui.desktop" /usr/share/applications/bastionlx-gui.desktop
+fichero_publico "$DESPLIEGUE/bastionlx.svg" /usr/share/icons/hicolor/scalable/apps/bastionlx.svg
+
+if [ "$LANZADOR_CAMBIADO" -eq 1 ]; then
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        ejecutar update-desktop-database /usr/share/applications \
+            || echo "aviso: update-desktop-database ha fallado (no es grave, se sigue)" >&2
+    else
+        echo "= update-desktop-database no esta instalado: se omite (no es grave)"
+    fi
+    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+        ejecutar gtk-update-icon-cache -f -t /usr/share/icons/hicolor \
+            || echo "aviso: gtk-update-icon-cache ha fallado (no es grave, se sigue)" >&2
+    else
+        echo "= gtk-update-icon-cache no esta instalado: se omite (no es grave)"
+    fi
+else
+    echo "= lanzador al dia: no hace falta refrescar las cachas del escritorio"
 fi
 
 echo
 if [ "$DRY" -eq 1 ]; then
     echo "Fin del --dry-run: no se ha cambiado nada."
 else
-    echo "Instalacion terminada. Siguiente: sudo /opt/bastionlx/bin/bastionlx-env init-baseline"
+    echo "Instalacion terminada. Instalados los lanzadores $DESTINO/bin/bastionlx y $DESTINO/bin/bastionlx-gui."
+    echo "init-baseline ya NO se puede lanzar ahora mismo: exige sesion. Primero hay que dar de alta al admin,"
+    echo "iniciar sesion (pasos de abajo) y despues ejecutar init-baseline, por CLI"
+    echo "(sudo $DESTINO/bin/bastionlx-env init-baseline) o desde la GUI ($DESTINO/bin/bastionlx-gui, pestana Sistema)."
     echo "(se apartaron copias antiguas como $DESTINO.previo-*; borralas cuando todo funcione)"
+    echo "La GUI esta en el menu de aplicaciones como \"bastionlx\". Para tenerla en el escritorio: cp /usr/share/applications/bastionlx-gui.desktop ~/Desktop/"
+    echo "(y marcarlo como de confianza si el gestor de archivos lo pide)."
     echo
     echo "Fase 4 (autenticacion propia), en este orden y sin saltarte ninguno:"
     echo "  1. Desde root directo (su - o consola), con el admin presente y sin grabar la pantalla:"

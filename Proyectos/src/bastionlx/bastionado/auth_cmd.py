@@ -19,8 +19,13 @@ Reloj: cada comando lee ctx.reloj() UNA vez, DESPUES de la entrada interactiva (
 antes de mostrar el prompt: entre el prompt y el codigo puede pasar mas que la ventana de +-30 s. Esa hora
 se pasa hacia abajo. La confirmacion del codigo del secreto nuevo vuelve a leerlo en cada intento.
 
-Modo token: admiten --token-stdin logout y sesion (y 'login --token' lo crea). cambiar-clave y
-totp-reiniciar exigen terminal (piden contrasenas por /dev/tty): no admiten modo token.
+Modo token: admiten --token-stdin logout, sesion, cambiar-clave y totp-reiniciar (y 'login --token' lo crea).
+En cambiar-clave y totp-reiniciar el modo token es un dialogo por stdin/stdout para la GUI (Fase 5, 5.1):
+todo son lineas; la primera de stdin es el token (la lee la puerta) y el resto, las contrasenas y codigos;
+stdout lleva SOLO lineas JSON de estado (salida.emitir_json) y los mensajes para personas van a stderr. Todas
+las lecturas de stdin pasan por el mismo lector con buffer propio (leer_linea_fd), asi que el token y las
+lineas siguientes no se pierden aunque lleguen juntas, y las de totp-reiniciar tienen un plazo total
+(EntradaToken, con reloj y lector inyectables) medido con select sobre el descriptor.
 La puerta unica de sesion (bloque 4.5, bastionado/autenticador.py) valida la sesion UNA vez por comando y
 entrega el resultado a logout, sesion, cambiar-clave y totp-reiniciar (parametro `r`); si no se les entrega
 (llamada directa, o el autenticador permisivo de los tests) la comprueban ellos con exigir_sesion.
@@ -29,13 +34,16 @@ import getpass
 import hmac
 import os
 import secrets
+import select
 import sqlite3
 import sys
+import time
 import warnings
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable
 
+from bastionlx import salida
 from bastionlx.baseline import store
 from bastionlx.baseline.store import ErrorEstadoAuth
 from bastionlx.bastionado import clave, credenciales, roles, sesiones, totp
@@ -51,6 +59,7 @@ MSG_SESION = "no hay sesion: haz login"
 MSG_GENERICO = "no se pudo completar la operacion (autenticacion no disponible)"
 INTENTOS_CONFIRMACION = 3
 MAX_LINEA = 1024
+PLAZO_CONFIRMACION_TOKEN = 300.0  # segundos en total para confirmar el secreto nuevo en 'totp-reiniciar --token-stdin'
 
 LOGIN_OK = "LOGIN-OK"
 LOGIN_FALLIDO = "LOGIN-FALLIDO"
@@ -69,6 +78,14 @@ class ErrorEntrada(Exception):
     """No se pudo leer la entrada (sin terminal, fin de entrada...). Mensaje fijo."""
 
 
+class ErrorTiempoAgotado(ErrorEntrada):
+    """Vencio el plazo total de lectura (modo token)."""
+
+
+class ErrorFinEntrada(ErrorEntrada):
+    """stdin se cerro (EOF) antes de recibir la linea esperada."""
+
+
 class Entrada:
     """Interfaz de la entrada interactiva (como Aprobador): los tests inyectan una falsa."""
 
@@ -80,14 +97,62 @@ class Entrada:
         """Una linea de stdin (modo token), sin el salto de linea final."""
         raise NotImplementedError
 
+    def empezar_plazo(self, segundos: float) -> None:
+        """Desde ahora las lecturas de linea comparten un plazo total de `segundos` (ErrorTiempoAgotado al
+        vencer). Sin efecto por defecto: solo lo implementa EntradaToken."""
+
 
 def _abrir_tty() -> None:
     """Comprueba que hay /dev/tty (getpass, si no, caeria a leer de stdin con eco)."""
     os.close(os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY))
 
 
+_PENDIENTE: dict[int, bytearray] = {}  # bytes ya leidos de cada descriptor y aun no entregados (buffer unico)
+
+
+def leer_linea_fd(fd: int, restante: float | None, reloj: Callable[[], float] = time.monotonic,
+                  esperar=select.select, leer=os.read, pendiente: dict | None = None) -> str:
+    """Una linea del descriptor `fd` (sin el salto final), con plazo opcional de `restante` segundos
+    (select sobre el descriptor; el plazo que falta se recalcula en cada espera; solo Linux/POSIX).
+    El buffer es compartido por todos los llamadores del mismo descriptor (la puerta de sesion lee el token y el
+    comando las lineas siguientes con Entradas distintas): lo ya leido de mas no se pierde. EOF sin datos:
+    ErrorFinEntrada; EOF tras datos parciales entrega esos datos como ultima linea; mas de MAX_LINEA: ErrorEntrada."""
+    buf = (_PENDIENTE if pendiente is None else pendiente).setdefault(fd, bytearray())
+    fin = None if restante is None else reloj() + restante
+    while True:
+        i = buf.find(b"\n")
+        if i >= 0:
+            crudo = bytes(buf[:i + 1])
+            del buf[:i + 1]
+            break
+        if len(buf) > MAX_LINEA:
+            raise ErrorEntrada("no se pudo leer la entrada")
+        if fin is not None:
+            falta = fin - reloj()
+            if falta <= 0 or not esperar([fd], [], [], falta)[0]:
+                raise ErrorTiempoAgotado("tiempo agotado")
+        try:
+            datos = leer(fd, 4096)
+        except OSError:
+            raise ErrorEntrada("no se pudo leer la entrada") from None
+        if not datos:
+            if not buf:
+                raise ErrorFinEntrada("entrada cerrada")
+            crudo = bytes(buf)
+            buf.clear()
+            break
+        buf += datos
+    if len(crudo) > MAX_LINEA:
+        raise ErrorEntrada("no se pudo leer la entrada")
+    try:
+        return crudo.decode("utf-8").rstrip("\n").rstrip("\r")
+    except UnicodeDecodeError:
+        raise ErrorEntrada("no se pudo leer la entrada") from None
+
+
 class EntradaReal(Entrada):
-    """getpass sobre /dev/tty (sin eco; sin terminal falla en vez de leer de stdin) y sys.stdin."""
+    """getpass sobre /dev/tty (sin eco; sin terminal falla en vez de leer de stdin) y stdin (por su descriptor,
+    con buffer propio compartido; si stdin no tiene descriptor, por sys.stdin.readline y sin plazo)."""
 
     def leer_secreto(self, prompt: str) -> str:
         try:
@@ -99,6 +164,15 @@ class EntradaReal(Entrada):
             raise ErrorEntrada("no se pudo leer de la terminal") from None
 
     def leer_linea(self) -> str:
+        return self._leer(None)
+
+    def _leer(self, restante: float | None) -> str:
+        try:
+            fd = sys.stdin.fileno()
+        except (OSError, ValueError, AttributeError):
+            fd = None
+        if fd is not None:
+            return leer_linea_fd(fd, restante)
         try:
             linea = sys.stdin.readline(MAX_LINEA + 1)
         except (OSError, ValueError):
@@ -106,6 +180,39 @@ class EntradaReal(Entrada):
         if linea == "" or len(linea) > MAX_LINEA:
             raise ErrorEntrada("no se pudo leer la entrada")
         return linea.rstrip("\n").rstrip("\r")
+
+
+class EntradaToken(EntradaReal):
+    """EntradaReal con plazo total para las lineas de stdin (modo token). `lector(restante)` devuelve una linea
+    y lanza TimeoutError si vence `restante` (segundos, o None si no hay plazo) o EOFError si stdin se cerro;
+    `reloj` es monotono. Ambos son inyectables (los tests no duermen). Sin `lector`, lee de stdin con select."""
+
+    def __init__(self, lector: Callable[[float | None], str] | None = None,
+                 reloj: Callable[[], float] = time.monotonic):
+        self._lector, self._reloj, self._limite = lector, reloj, None
+
+    def empezar_plazo(self, segundos: float) -> None:
+        self._limite = self._reloj() + segundos
+
+    def leer_linea(self) -> str:
+        restante = None
+        if self._limite is not None:
+            restante = self._limite - self._reloj()  # se recalcula en cada lectura
+            if restante <= 0:
+                raise ErrorTiempoAgotado("tiempo agotado")
+        if self._lector is None:
+            return self._leer(restante)
+        try:
+            valor = self._lector(restante)
+        except TimeoutError:
+            raise ErrorTiempoAgotado("tiempo agotado") from None
+        except EOFError:
+            raise ErrorFinEntrada("entrada cerrada") from None
+        except (OSError, ValueError):
+            raise ErrorEntrada("no se pudo leer la entrada") from None
+        if not isinstance(valor, str) or len(valor) > MAX_LINEA:
+            raise ErrorEntrada("no se pudo leer la entrada")
+        return valor.rstrip("\n").rstrip("\r")
 
 
 @dataclass
@@ -139,7 +246,12 @@ def _decir(texto: str, error: bool = True) -> None:
     print(texto, file=sys.stderr if error else sys.stdout)
 
 
+_ultimo_error = ""  # texto del ultimo _error: el modo token lo responde como "motivo" (nunca lleva secretos)
+
+
 def _error(texto: str) -> None:
+    global _ultimo_error
+    _ultimo_error = texto
     _decir(f"Error: {texto}")
 
 
@@ -336,7 +448,7 @@ def login(ctx: Contexto, admin: roles.Admin, token: bool = False) -> int:
     salida_humana = not token  # en modo token stdout es solo el token
     _decir(f"Sesion abierta para {admin.nombre} ({resumen}).", error=not salida_humana)
     if restringida:
-        _decir("Debes cambiar la contrasena: ejecuta 'cambiar-clave'. Hasta entonces solo funciona ese comando.",
+        _decir("Debes cambiar la contrasena: ejecuta 'cambiar-clave'. Hasta entonces solo funcionan cambiar-clave, logout y sesion.",
                error=not salida_humana)
     if token:
         print(tok)
@@ -373,9 +485,11 @@ def _duracion(segundos: float) -> str:
 
 
 @_seguro
-def sesion(ctx: Contexto, admin: roles.Admin, token_stdin: bool = False, r: ResultadoSesion | None = None) -> int:
+def sesion(ctx: Contexto, admin: roles.Admin, token_stdin: bool = False, r: ResultadoSesion | None = None,
+           como_json: bool = False) -> int:
     """Consulta; como todo comando autenticado, al validar renueva la inactividad (por eso el tiempo que queda
-    por inactividad es siempre el plazo completo, salvo que el maximo absoluto llegue antes)."""
+    por inactividad es siempre el plazo completo, salvo que el maximo absoluto llegue antes). Con como_json,
+    stdout es un unico documento JSON (docs/formato-json.md) en lugar del texto."""
     ahora = ctx.reloj()
     if r is None:
         r = exigir_sesion(ctx, admin, ahora, token_stdin)
@@ -384,6 +498,16 @@ def sesion(ctx: Contexto, admin: roles.Admin, token_stdin: bool = False, r: Resu
     s = r.sesion
     absoluto = s.creada + sesiones.MAXIMO_ABSOLUTO - ahora
     inactividad = min(sesiones.INACTIVIDAD, absoluto)
+    if como_json:
+        salida.emitir_json({
+            "usuario": s.usuario,
+            "modo": "token" if r.modo == "token" else "terminal",
+            "terminal": None if r.modo == "token" else s.tty,
+            "restringida": bool(s.restringida),
+            "segundos_inactividad_restantes": max(0, int(inactividad)),
+            "segundos_maximo_restantes": max(0, int(absoluto)),
+        })
+        return 0
     _decir(f"usuario: {s.usuario}", error=False)
     _decir(f"modo: {'token' if r.modo == 'token' else 'terminal ' + s.tty}", error=False)
     _decir(f"restringida: {'si (solo cambiar-clave)' if s.restringida else 'no'}", error=False)
@@ -394,10 +518,15 @@ def sesion(ctx: Contexto, admin: roles.Admin, token_stdin: bool = False, r: Resu
 
 # --- contrasenas y secretos nuevos --------------------------------------------------------------
 
-def _pedir_clave_nueva(ctx: Contexto, prompt1: str, prompt2: str) -> str | None:
+def _leer_dato(ctx: Contexto, prompt: str, token: bool) -> str:
+    """Un dato secreto: por terminal sin eco (getpass) o, en modo token, una linea de stdin."""
+    return _linea(ctx) if token else _secreto(ctx, prompt)
+
+
+def _pedir_clave_nueva(ctx: Contexto, prompt1: str, prompt2: str, token: bool = False) -> str | None:
     """Pide la clave nueva dos veces; comprueba coincidencia y politica. Los mensajes nombran la regla y
     nunca repiten la contrasena. None si no vale (ya se ha mostrado el error)."""
-    nueva, repetida = _secreto(ctx, prompt1), _secreto(ctx, prompt2)
+    nueva, repetida = _leer_dato(ctx, prompt1, token), _leer_dato(ctx, prompt2, token)
     if not hmac.compare_digest(nueva.encode("utf-8"), repetida.encode("utf-8")):
         _error("las contrasenas no coinciden")
         return None
@@ -435,14 +564,44 @@ def _requiere_terminal(ctx: Contexto) -> bool:
 
 # --- cambiar-clave ----------------------------------------------------------------------------
 
+class _Respuesta:
+    """Estado del dialogo del modo token: `fase` es el "estado" con el que se responde un fallo ("abortado" una
+    vez mostrado el secreto nuevo y mientras no se ha guardado nada)."""
+    fase = "error"
+
+
+def _responder_token(nucleo: Callable[[_Respuesta], int]) -> int:
+    """Ejecuta el comando en modo token y cierra el dialogo con una linea JSON: {"estado":"ok"} si el codigo es 0
+    y, si no, {"estado": fase, "motivo": ...} con el mismo texto que el mensaje de error (stderr, sin secretos)."""
+    global _ultimo_error
+    _ultimo_error = ""
+    resp = _Respuesta()
+    codigo = nucleo(resp)
+    if codigo == 0:
+        salida.emitir_json({"estado": "ok"})
+    else:
+        salida.emitir_json({"estado": resp.fase, "motivo": _ultimo_error or MSG_GENERICO})
+    return codigo
+
+
+def cambiar_clave(ctx: Contexto, admin: roles.Admin, r: ResultadoSesion | None = None,
+                  token_stdin: bool = False) -> int:
+    """Por terminal (getpass) o, con token_stdin, por stdin: token (si no lo trae `r`), contrasena actual,
+    nueva y repeticion; responde una linea JSON de estado (ver _responder_token)."""
+    if not token_stdin:
+        return _cambiar_clave(ctx, admin, r, False)
+    return _responder_token(lambda resp: _cambiar_clave(ctx, admin, r, True))
+
+
 @_seguro
-def cambiar_clave(ctx: Contexto, admin: roles.Admin, r: ResultadoSesion | None = None) -> int:
-    if not _requiere_terminal(ctx):
+def _cambiar_clave(ctx: Contexto, admin: roles.Admin, r: ResultadoSesion | None, token: bool) -> int:
+    if not token and not _requiere_terminal(ctx):
         return 1
-    if r is None and exigir_sesion(ctx, admin, ctx.reloj()) is None:  # vale tambien la sesion restringida
+    # vale tambien la sesion restringida
+    if r is None and exigir_sesion(ctx, admin, ctx.reloj(), token_stdin=token) is None:
         return 1
-    actual = _secreto(ctx, "Contrasena actual: ")
-    nueva = _pedir_clave_nueva(ctx, "Contrasena nueva: ", "Repite la contrasena nueva: ")
+    actual = _leer_dato(ctx, "Contrasena actual: ", token)
+    nueva = _pedir_clave_nueva(ctx, "Contrasena nueva: ", "Repite la contrasena nueva: ", token)
     if nueva is None:
         return 1
     ahora = ctx.reloj()  # despues de teclear
@@ -466,24 +625,63 @@ def cambiar_clave(ctx: Contexto, admin: roles.Admin, r: ResultadoSesion | None =
     if fallo:
         _error("la clave nueva ya vale, pero no se pudieron cerrar las sesiones: cierralas con 'logout --todas'")
         return 1
-    _decir("Contrasena cambiada. Se han cerrado todas tus sesiones: haz login de nuevo.", error=False)
+    _decir("Contrasena cambiada. Se han cerrado todas tus sesiones: haz login de nuevo.", error=token)
     return 0
 
 
 # --- totp-reiniciar ---------------------------------------------------------------------------
 
+def _confirmar_secreto_token(ctx: Contexto, secreto: str, resp: _Respuesta) -> int | None:
+    """Fase 2 del dialogo de 'totp-reiniciar --token-stdin': emite UNA vez el secreto nuevo en una linea JSON y
+    espera hasta INTENTOS_CONFIRMACION lineas con codigos del secreto nuevo, con un plazo total de
+    PLAZO_CONFIRMACION_TOKEN segundos. Responde {"estado":"codigo_incorrecto","intentos_restantes":N} a cada
+    fallo. Devuelve el contador del codigo aceptado o None (intentos agotados, plazo vencido o EOF: no se
+    guarda nada; el llamador sale con 1 y se responde "abortado"). El reloj de verificacion se lee DESPUES de
+    recibir cada linea."""
+    resp.fase = "abortado"
+    salida.emitir_json({"estado": "secreto", "secreto_agrupado": totp.agrupar_secreto(secreto)})
+    ctx.entrada.empezar_plazo(PLAZO_CONFIRMACION_TOKEN)
+    for restantes in range(INTENTOS_CONFIRMACION - 1, -1, -1):
+        try:
+            codigo = _linea(ctx).strip()
+        except ErrorTiempoAgotado:
+            _error("tiempo agotado: no se ha guardado ni cambiado nada")
+            return None
+        except ErrorFinEntrada:
+            _error("entrada cerrada sin confirmar: no se ha guardado ni cambiado nada")
+            return None
+        paso = totp.verificar(secreto, codigo, ctx.reloj(), ventana=1, ultimo_contador=None)
+        if paso is not None:
+            return paso
+        _error("codigo incorrecto")
+        salida.emitir_json({"estado": "codigo_incorrecto", "intentos_restantes": restantes})
+    _error("no se confirmo el codigo: no se ha guardado ni cambiado nada")
+    return None
+
+
+def totp_reiniciar(ctx: Contexto, admin: roles.Admin, r: ResultadoSesion | None = None,
+                   token_stdin: bool = False) -> int:
+    """Por terminal (getpass) o, con token_stdin, dialogo por stdin/stdout en dos fases: token (si no lo trae
+    `r`), contrasena actual y codigo TOTP actual; despues una linea JSON con el secreto nuevo y hasta 3 lineas
+    con codigos de confirmacion (ver _confirmar_secreto_token y _responder_token)."""
+    if not token_stdin:
+        return _totp_reiniciar(ctx, admin, r, False, None)
+    return _responder_token(lambda resp: _totp_reiniciar(ctx, admin, r, True, resp))
+
+
 @_seguro
-def totp_reiniciar(ctx: Contexto, admin: roles.Admin, r: ResultadoSesion | None = None) -> int:
-    if not _requiere_terminal(ctx):
+def _totp_reiniciar(ctx: Contexto, admin: roles.Admin, r: ResultadoSesion | None, token: bool,
+                    resp: _Respuesta | None) -> int:
+    if not token and not _requiere_terminal(ctx):
         return 1
     if r is None:
-        r = exigir_sesion(ctx, admin, ctx.reloj(), permitir_restringida=False)
+        r = exigir_sesion(ctx, admin, ctx.reloj(), token_stdin=token, permitir_restringida=False)
         if r is None:
             return 1
     elif r.sesion is None or r.sesion.restringida:  # la puerta ya lo niega; aqui no se confia
         _error("sesion restringida: solo puedes ejecutar 'cambiar-clave'")
         return 1
-    actual, codigo = _secreto(ctx, "Contrasena actual: "), _secreto(ctx, "Codigo TOTP actual: ")
+    actual, codigo = _leer_dato(ctx, "Contrasena actual: ", token), _leer_dato(ctx, "Codigo TOTP actual: ", token)
     ahora = ctx.reloj()  # despues de teclear
     r = modulo_login.verificar_login(ctx.con, ctx.directorio, admin.nombre, actual, codigo.strip(), ahora,
                                      ctx.uid_esperado)
@@ -492,9 +690,11 @@ def totp_reiniciar(ctx: Contexto, admin: roles.Admin, r: ResultadoSesion | None 
         return _rechazo(ctx, admin.nombre, admin.uid, r, ahora, "totp-reiniciar")
     cred = credenciales.leer(ctx.directorio, admin.nombre, ctx.uid_esperado)
     secreto = totp.generar_secreto()
-    paso = _confirmar_secreto(ctx, admin.nombre, secreto)
+    paso = _confirmar_secreto_token(ctx, secreto, resp) if token else _confirmar_secreto(ctx, admin.nombre, secreto)
     if paso is None:
         return 1
+    if resp is not None:
+        resp.fase = "error"  # desde aqui puede haberse guardado algo: ya no es un "abortado sin cambios"
     credenciales.guardar(ctx.directorio, admin.nombre,
                          credenciales.Credencial(cred.clave, secreto, cred.alta, cred.debe_cambiar),
                          ctx.uid_esperado, reemplazar=True)
@@ -513,7 +713,7 @@ def totp_reiniciar(ctx: Contexto, admin: roles.Admin, r: ResultadoSesion | None 
         _error("el secreto nuevo ya vale, pero no se pudo actualizar el estado o cerrar las sesiones:"
                " ejecuta 'logout --todas'")
         return 1
-    _decir("Secreto TOTP reiniciado. Se han cerrado todas tus sesiones: haz login de nuevo.", error=False)
+    _decir("Secreto TOTP reiniciado. Se han cerrado todas tus sesiones: haz login de nuevo.", error=token)
     return 0
 
 

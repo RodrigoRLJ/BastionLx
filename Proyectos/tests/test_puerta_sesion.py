@@ -70,7 +70,8 @@ def test_conjuntos_exactos_y_cobertura_del_parser():
     assert set(cli.ZONA_ROOT) == {"admin-alta", "admin-reset", "admin-desbloquear", "admin-estado"}
     assert set(autenticador.CON_SESION) == {
         "pendientes", "ver", "aprobar", "rechazar", "resolver", "revisar", "liberar", "terminar", "scan",
-        "init-baseline", "show", "verificar-auditoria", "logout", "sesion", "cambiar-clave", "totp-reiniciar"}
+        "init-baseline", "show", "verificar-auditoria", "logout", "sesion", "cambiar-clave", "totp-reiniciar",
+        "auditoria"}
     assert set(autenticador.PERMITIDOS_RESTRINGIDA) == {"logout", "sesion", "cambiar-clave"}
     listas = [set(autenticador.SIN_SESION), set(autenticador.CON_SESION), set(cli.ZONA_ROOT)]
     assert sum(len(x) for x in listas) == len(set().union(*listas))  # disjuntas
@@ -307,12 +308,10 @@ def test_ayuda_funciona_sin_sesion(s, capsys):
     assert s.eventos() == []
 
 
-def test_cambiar_clave_y_totp_reiniciar_no_aceptan_token_stdin(s):
-    for cmd in autenticador.SIN_TOKEN:
-        with pytest.raises(SystemExit) as e:
-            cli.main([cmd, "--token-stdin"])
-        assert e.value.code == 1
-    for cmd in CMDS_TOKEN:  # el resto si lo declara
+def test_todos_los_comandos_con_sesion_aceptan_token_stdin(s):
+    """Fase 5 (5.1): cambiar-clave y totp-reiniciar ya aceptan el modo token (antes el parser lo rechazaba)."""
+    assert autenticador.SIN_TOKEN == () and set(CMDS_TOKEN) == set(CMDS)
+    for cmd in CMDS:
         assert any("--token-stdin" in a.option_strings for a in _subparsers()[cmd]._actions), cmd
 
 
